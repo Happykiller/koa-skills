@@ -174,9 +174,11 @@ L'heure de départ est celle du message : ne la note pas.
 
 `cantina_attendre`, sans adresse : il rend le courrier. Une mission qui dépasse son « Prévu » de moitié sans nouvelle
 est une dérive : fais le point avec l'exécutant — recadrer, découper ou replanifier. Le `RÉSULTAT` va aux relecteurs de la
-fiche, et c'est la `REVUE` qui te réveille et qui prouve ; une fiche sans relecteur te l'adresse, et **la `REVUE` est alors
-la tienne** : consigne-la dès ton contrôle (`cantina_dire`, `REVUE M<n> — ACCEPTÉ, sur <SHA>`), car c'est elle qui clôt la
-mission au journal — oubliée, la mission court au suivi et sa durée gonfle jusqu'à ce que tu y penses. À chaque `REVUE` acceptée, **contrôle sans rejouer** : chaque « Fini quand » y porte sa
+fiche, et c'est la `REVUE` qui te réveille et qui prouve ; une fiche sans relecteur te l'adresse, et **son `RÉSULTAT` la
+clôt au suivi** : contrôle-le, et ne consigne de `REVUE` que pour la refuser (`REVUE M<n> — REFUSÉ, …`), qui la remet en
+reprise. Une mission dont le travail passe dans une autre ne reste pas au plan : marque-la au registre
+`"state": "abandonnée"`, et nomme en `note` la mission qui l'a absorbée — laissée telle quelle, elle se lit « à venir », puis
+« non lancée » au bilan. À chaque `REVUE` acceptée, **contrôle sans rejouer** : chaque « Fini quand » y porte sa
 commande et son verdict, sur le SHA complet que tu vas fusionner. Tu ne rejoues toi-même que ce qui manque, se
 contredit, porte sur une autre tête ou un autre environnement, ou touche un risque critique ; à partir de C2, au moins
 une preuve par Owner. Une preuve vaut pour sa tête : un commit de plus l'invalide, et le critère se rejoue ou passe en
