@@ -254,6 +254,49 @@ class LectureDesRevues(unittest.TestCase):
                                        ("F1", "r3", ok))["F1"]["acceptee"])
 
 
+class GanttQuiDitVrai(unittest.TestCase):
+    """Chantier c27 : cinq barres rouges « en cours » au Gantt d'un chantier clos, pour des missions faites."""
+
+    MISSIONS = [{"id": "G1"}, {"id": "R1", "reviewers": ["@qa"]}, {"id": "X1"}]
+
+    def suivre(self, *faits):
+        return suivre(self.MISSIONS, [dict(fait(i + 1, t, m, par, texte, "2026-12-01T20:00:00"), quand=i)
+                                      for i, (t, m, par, texte) in enumerate(faits)])
+
+    def test_une_fiche_sans_relecteur_se_clot_sur_son_resultat(self):
+        s = self.suivre(("MISSION", "G1", "orch", "MISSION G1 — la branche"), ("RÉSULTAT", "G1", "devops", f"RÉSULTAT G1 — fait, {SHA_A}"))
+        self.assertEqual(s["G1"]["acceptee"]["source"], "RÉSULTAT")
+        # Une REVUE de l'orchestrateur reste au-dessus : refusée, la mission repasse en reprise.
+        s = self.suivre(("MISSION", "G1", "orch", "MISSION G1 — x"), ("RÉSULTAT", "G1", "devops", "RÉSULTAT G1 — fait"),
+                        ("REVUE", "G1", "orch", "REVUE G1 — REFUSÉ : la branche n'est pas inscrite"))
+        self.assertIsNone(s["G1"]["acceptee"])
+        # Avec un relecteur, le RÉSULTAT ne suffit pas.
+        s = self.suivre(("MISSION", "R1", "orch", "MISSION R1 — x"), ("RÉSULTAT", "R1", "devops", "RÉSULTAT R1 — fait"))
+        self.assertIsNone(s["R1"]["acceptee"])
+
+    def test_un_blocage_leve_par_la_reprise_ne_bloque_plus(self):
+        s = self.suivre(("MISSION", "R1", "orch", "MISSION R1 — x"), ("BLOCAGE", "R1", "devops", "BLOCAGE R1 — la CI"),
+                        ("RÉSULTAT", "R1", "devops", "RÉSULTAT R1 — redéployée"))
+        self.assertFalse(s["R1"]["bloquee"])
+        s = self.suivre(("MISSION", "R1", "orch", "MISSION R1 — x"), ("RÉSULTAT", "R1", "devops", "RÉSULTAT R1 — essai"),
+                        ("BLOCAGE", "R1", "devops", "BLOCAGE R1 — la CI"))
+        self.assertTrue(s["R1"]["bloquee"])
+
+    def test_un_chantier_clos_n_a_plus_de_barre_en_cours(self):
+        registre = json.loads(MODELE.read_text(encoding="utf-8"))
+        registre["closed"] = True
+        registre["missions"].append({"id": "M9", "wave": 3, "owner": "@cluster-a-tech", "estimate_min": 30, "result": "absorbée"})
+        page = render(registre, JOURNAL)["suivi.html"]
+        gantt = page[page.index("gantt"):page.index("</pre>")]
+        self.assertNotIn("crit, active, I1", gantt)        # I1, partie sans être acceptée : ni rouge ni en cours
+        self.assertIn("I1, 2026-11-01T10:55", gantt)
+        self.assertNotIn("M9", gantt)                       # jamais partie : hors du plan
+        self.assertIn("Non lancée", page)
+        self.assertIn("Non conclue", page)
+        self.assertIn("<span>Non conclues</span>", page)
+        self.assertNotIn("<span>En cours</span>", page)
+
+
 class AttentesDeLHumain(unittest.TestCase):
     """Un chantier de 22 h 47 pour sept heures de travail, et un REX qui n'en disait rien (épic 221 de KoA)."""
 

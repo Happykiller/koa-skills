@@ -185,7 +185,8 @@ def lire_evenements(evenements):
 
 def suivre(missions, faits):
     """Ce que le journal dit de chaque mission : départ, revues, blocages, fin. Rien n'est déduit d'autre chose."""
-    suivi = {m["id"]: {"debut": None, "fin": None, "resultats": 0, "revues": [], "illisibles": [], "blocages": []}
+    suivi = {m["id"]: {"debut": None, "fin": None, "resultats": 0, "revues": [], "illisibles": [], "blocages": [],
+                       "dernier_resultat": None, "activite": 0, "bloquee": False}
              for m in missions}
     for f in faits:
         if f.get("Type") == "REVUE":
@@ -204,15 +205,29 @@ def suivre(missions, faits):
             continue
         if f.get("Type") == "MISSION":
             s["debut"] = s["debut"] or f["quand"]
+            s["activite"] = max(s["activite"], f.get("MessageId") or 0)
         elif f.get("Type") == "RÉSULTAT":
             s["resultats"] += 1
+            sha = SHA.search(f.get("Texte") or "")
+            s["dernier_resultat"] = {"n": f.get("MessageId"), "par": f.get("Auteur"), "verdict": "déclaré",
+                                     "sha": sha.group(0) if sha else None, "quand": f["quand"], "source": "RÉSULTAT"}
+            s["activite"] = max(s["activite"], f.get("MessageId") or 0)
         elif f.get("Type") == "BLOCAGE":
             s["blocages"].append(f)
     relecteurs = {m["id"]: {str(r).lstrip("@") for r in m.get("reviewers") or [] if str(r).strip()} for m in missions}
     for mission, s in suivi.items():
         s["acceptee"] = acceptation(s["revues"], relecteurs[mission])
+        # Une fiche sans relecteur n'attend aucune REVUE : son RÉSULTAT la clôt. Sans cela, C27G1, C27P0 et C27X1 du
+        # chantier c27 sont restées « en revue », en rouge au Gantt, dix heures après avoir été faites.
+        if s["acceptee"] is None and not relecteurs[mission] and not s["revues"] and s["dernier_resultat"]:
+            s["acceptee"] = s["dernier_resultat"]
         s["fin"] = s["acceptee"]["quand"] if s["acceptee"] else None
         s["refus"] = sum(1 for r in s["revues"] if r["verdict"] in ("refusé", "non concluant"))
+        # Un BLOCAGE est levé dès que la mission reprend : un RÉSULTAT, une REVUE ou une fiche postés après lui. Seul le
+        # dernier compte — C27R1 et C27R2 restaient « bloquées » en rouge, la release redéployée et constatée.
+        dernier = max((b.get("MessageId") or 0 for b in s["blocages"]), default=0)
+        reprise = max([s["activite"]] + [r["n"] or 0 for r in s["revues"] + s["illisibles"]])
+        s["bloquee"] = bool(s["blocages"]) and dernier > reprise
     return suivi
 
 
@@ -541,7 +556,8 @@ def render(data, evenements=None, couts=None):
         a = suivi[m["id"]]["acceptee"]
         if not a:
             return clean(m.get("evidence"))
-        source = f"REVUE n°{a['n']} de {a['par']}" + (f", sur {a['sha']}" if a["sha"] else ", SHA non cité")
+        source = (f"{a.get('source', 'REVUE')} n°{a['n']} de {a['par']}" + (" (sans relecteur)" if a.get("source") else "")
+                  + (f", sur {a['sha']}" if a["sha"] else ", SHA non cité"))
         return source + (f" ; {clean(m.get('evidence'))}" if m.get("evidence") else "")
 
     criteres = "".join(f"- **{m['id']}** : " + "; ".join(clean(c) for c in (m.get("criteria") or [NON_RENSEIGNE])) + "\n"
@@ -892,14 +908,18 @@ def titres_vagues(data):
     return {}
 
 
-def missions_suivies(missions, suivi, journal, borne):
+def missions_suivies(missions, suivi, journal, borne, clos=False):
     rangs = []
     for m in missions:
         s = suivi[m["id"]]
         e = etat(m, s, journal)
         lib, cls, cat = CATEGORIES.get(e, (e, "todo", "a_venir"))
-        if s["blocages"] and cat in ("en_cours", "a_venir"):
+        if s["bloquee"] and cat in ("en_cours", "a_venir"):
             lib, cls, cat = f"{lib} · blocage", "hot", "bloque"
+        # Chantier clos, plus rien n'est en cours ni à venir : ce qui n'a pas été accepté est dit tel quel, hors de
+        # l'avancement, et jamais en rouge. Le Gantt de c27, clos, montrait encore cinq barres rouges « en cours ».
+        if clos and cat in ("en_cours", "a_venir", "bloque"):
+            lib, cls, cat = ("Non conclue", "off", "off") if s["debut"] else ("Non lancée", "off", "off")
         reel = minutes_entre(s["debut"], s["fin"]) if s["debut"] and s["fin"] else None
         # Une mission en cours se mesure jusqu'au dernier fait reçu, jamais jusqu'à l'heure de génération.
         ecoule = minutes_entre(s["debut"], borne) if s["debut"] and not s["fin"] and borne and cat != "off" else None
@@ -907,30 +927,41 @@ def missions_suivies(missions, suivi, journal, borne):
     return rangs
 
 
-def gantt_suivi(rangs, vagues, borne, attentes=()):
+def gantt_suivi(rangs, vagues, borne, attentes=(), clos=False):
     ancre = borne or ANCRE_SANS_JOURNAL
     lignes = ["gantt", "  dateFormat YYYY-MM-DDTHH:mm", "  axisFormat %d/%m %Hh"]
     vague = object()
-    for r in sorted(rangs, key=lambda r: ordre_vague(r["m"])):
+    # Chantier clos, une mission jamais partie n'a pas de place sur le plan : elle se lirait comme à faire. Le tableau
+    # des missions la garde, « Non lancée ». Ce qui en dépendait ne s'y accroche plus.
+    tracees = [r for r in rangs if not (clos and not r["s"]["debut"] and r["cat"] == "off")]
+    presentes = {re.sub(r"[^A-Za-z0-9_]", "_", r["m"]["id"]) for r in tracees}
+    for r in sorted(tracees, key=lambda r: ordre_vague(r["m"])):
         m, s = r["m"], r["s"]
         if m.get("wave") != vague:
             vague = m.get("wave")
             lignes.append(f"  section {texte_mermaid(vagues.get(str(vague)) or f'Vague {vague}')}")
         duree_prevue = r["prevu"] or PREVU_PAR_DEFAUT
         depasse = r["ecoule"] is not None and r["prevu"] is not None and r["ecoule"] > r["prevu"]
-        tag = {"fait": "done, ", "off": "done, ", "bloque": "crit, active, "}.get(
+        # « off » sans étiquette : une mission abandonnée ou non conclue ne se peint ni faite, ni en cours.
+        tag = {"fait": "done, ", "off": "", "bloque": "crit, active, "}.get(
             r["cat"], "crit, active, " if depasse else "active, " if r["cat"] == "en_cours" else "")
         titre = str(m.get("result") or "")
         nom = texte_mermaid(f"{m['id']} {titre[:55].rstrip() + '…' if len(titre) > 56 else titre}")
         tache = re.sub(r"[^A-Za-z0-9_]", "_", m["id"])
         if s["debut"] and s["fin"]:
             quand = f"{s['debut']:%Y-%m-%dT%H:%M}, {max(s['fin'], s['debut'] + datetime.timedelta(minutes=1)):%Y-%m-%dT%H:%M}"
+        elif s["debut"] and r["cat"] == "off":
+            # Non conclue : de son départ à son dernier signe de vie, sans la prolonger jusqu'à une fin prévue.
+            dernier = max([s["debut"]] + [x["quand"] for x in s["revues"]]
+                          + ([s["dernier_resultat"]["quand"]] if s["dernier_resultat"] else []))
+            quand = f"{s['debut']:%Y-%m-%dT%H:%M}, {max(dernier, s['debut'] + datetime.timedelta(minutes=1)):%Y-%m-%dT%H:%M}"
         elif s["debut"]:
             # En cours : jusqu'au dernier fait, ou jusqu'à la fin prévue si elle est plus loin.
             fin = max(borne or s["debut"], s["debut"] + datetime.timedelta(minutes=duree_prevue))
             quand = f"{s['debut']:%Y-%m-%dT%H:%M}, {fin:%Y-%m-%dT%H:%M}"
-        elif m.get("depends_on"):
-            quand = "after " + " ".join(re.sub(r"[^A-Za-z0-9_]", "_", d) for d in m["depends_on"]) + f", {duree_prevue}m"
+        elif [d for d in m.get("depends_on") or [] if re.sub(r"[^A-Za-z0-9_]", "_", d) in presentes]:
+            apres = [re.sub(r"[^A-Za-z0-9_]", "_", d) for d in m["depends_on"]]
+            quand = "after " + " ".join(a for a in apres if a in presentes) + f", {duree_prevue}m"
         else:
             quand = f"{ancre:%Y-%m-%dT%H:%M}, {duree_prevue}m"
         lignes.append(f"  {nom} :{tag}{tache}, {quand}")
@@ -1048,9 +1079,16 @@ def bilan_suivi(data):
 
 def page_suivi(data, missions, suivi, journal, borne, couts, attentes=()):
     vagues = titres_vagues(data)
-    rangs = missions_suivies(missions, suivi, journal, borne)
-    actives = [r for r in rangs if r["cat"] != "off"]
+    rangs = missions_suivies(missions, suivi, journal, borne, clos=bool(data.get("closed")))
+    # Une mission non conclue ou non lancée d'un chantier clos reste au dénominateur : sortie de l'avancement, elle
+    # ferait lire 100 % à un chantier qui ne l'est pas. Seules l'abandonnée et la reportée en sortent.
+    non_faites = ("Non conclue", "Non lancée")
+    actives = [r for r in rangs if r["cat"] != "off" or r["lib"] in non_faites]
     compte = {k: sum(1 for r in rangs if r["cat"] == k) for k in ("fait", "en_cours", "a_venir", "bloque")}
+    if data.get("closed"):
+        compte["en_cours"] = sum(1 for r in rangs if r["lib"] == "Non conclue")
+        compte["a_venir"] = sum(1 for r in rangs if r["lib"] == "Non lancée")
+    libelles_kpi = ("Non conclues", "Non lancées") if data.get("closed") else ("En cours", "À venir")
     if actives and all(r["prevu"] for r in actives):
         total = sum(r["prevu"] for r in actives)
         avance = round(100 * sum(r["prevu"] for r in actives if r["cat"] == "fait") / total)
@@ -1129,8 +1167,9 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=()):
                                   "sans date réelle.</p>")
     return GABARIT_SUIVI.format(
         titre=h(data["name"]), phase=h(phase), meta=meta, fraicheur=fraicheur, avance=avance, base=h(base),
+        lib_en_cours=libelles_kpi[0], lib_a_venir=libelles_kpi[1],
         fait=compte["fait"], en_cours=compte["en_cours"], a_venir=compte["a_venir"], bloque=compte["bloque"], total=len(rangs),
-        duree_reelle=duree_reelle, gantt=h(gantt_suivi(rangs, vagues, borne, attentes)), attente=attente,
+        duree_reelle=duree_reelle, gantt=h(gantt_suivi(rangs, vagues, borne, attentes, clos=bool(data.get("closed")))), attente=attente,
         part_attente=h(part_attente), attentes=attentes_li, attend=attend, alerte_attente=" alerte" if attend else "", sans_date=sans_date, lignes="\n".join(lignes),
         couts=couts_suivi(missions, couts), risques=risques, blocages=blocages, jalons=jalons, equipe=equipe,
         decisions=decisions, suivi=a_suivre, alerte=" alerte" if blocs else "", mermaid=MERMAID, bilan=bilan_suivi(data))
@@ -1222,8 +1261,8 @@ section > .meta {{ margin-top: 8px; }}
   <div class="bandeau">
     <div class="kpi"><span>Avancement</span><b>{avance} %</b><div class="barre"><i style="width: {avance}%"></i></div><small>{base}</small></div>
     <div class="kpi"><span>Faites</span><b>{fait}</b><small>sur {total}</small></div>
-    <div class="kpi"><span>En cours</span><b>{en_cours}</b></div>
-    <div class="kpi"><span>À venir</span><b>{a_venir}</b></div>
+    <div class="kpi"><span>{lib_en_cours}</span><b>{en_cours}</b></div>
+    <div class="kpi"><span>{lib_a_venir}</span><b>{a_venir}</b></div>
     <div class="kpi"><span>Bloquées</span><b>{bloque}</b></div>
     <div class="kpi"><span>Durée réelle, en tout</span><b style="font-size:20px">{duree_reelle}</b><small>missions faites</small></div>
     <div class="kpi"><span>Attente de l’humain</span><b style="font-size:20px">{attente}</b><small>{part_attente}</small></div>
