@@ -13,6 +13,8 @@ Deux volets, et le second n'est pas facultatif :
 
 - **Faire mieux** → une connaissance rejoint la page que le prochain lira (§ 3).
 - **Faire plus efficacement** → un geste refait devient un outil, et un outil qui a trompé se corrige (§ 3 bis).
+  « Efficacement » compte aussi en dépense : un geste mécanique fait au niveau de la session — souvent Opus — coûte
+  ce qu'un sous-agent moins cher ferait aussi bien.
 
 Une clôture qui ne range que des documents laisse l'équipe refaire à la main, au chantier suivant, ce
 qu'elle a déjà refait à ce chantier-ci. Relevé sur une équipe de cinq rôles : toutes les clôtures avaient
@@ -33,7 +35,10 @@ Liste, sans filtrer encore :
 - ce qui t'a **induit en erreur** : une page, une consigne, un script, un hook, une skill ;
 - les gestes **répétés** ou laborieux, **chiffrés** : combien de fois, où (fiche, message, commit), et ce que
   cela a coûté — tours, minutes, une reprise. Une séquence de commandes refaite, une vérification rejouée à
-  chaque revue, une fiche réécrite à la main, un contrôle qu'on oublie et qu'un incident a rappelé.
+  chaque revue, une fiche réécrite à la main, un contrôle qu'on oublie et qu'un incident a rappelé ;
+- les gestes **trop chers pour ce qu'ils demandaient** : une transformation sans jugement, un relevé, une longue
+  lecture de journaux faits dans ta propre session, à son niveau, au lieu d'un sous-agent — `koa:explorateur` pour
+  lire, `koa:executant` pour appliquer. Chiffre-les comme les autres : tours, lectures, fichiers touchés.
 
 ## 2. Filtrer
 
@@ -117,6 +122,12 @@ une ligne par geste : ce qu'il fait, chaque occurrence (rôle, chantier, preuve)
 pressentie. C'est là que trois rôles qui ont fait la même chose une fois chacun se voient : chacun seul n'en
 aurait compté qu'une.
 
+**Une seule ligne par geste.** Avant d'en écrire une, cherche le geste sous d'autres mots — même résultat, autre
+libellé, autre rôle — et ajoute ton occurrence à sa ligne. Deux lignes pour un même geste ne s'additionnent jamais :
+relevé sur un QG, un même geste y figurait trois fois, une occurrence par ligne, et restait candidat à « 1/3 » alors
+qu'il en comptait trois. Une ligne en double que tu croises se fusionne dans ta clôture, occurrences additionnées ;
+à trois, elle s'outille.
+
 Trois occurrences : choisis la forme, puis l'étage.
 
 | Forme | Quand c'est le bon choix |
@@ -124,7 +135,7 @@ Trois occurrences : choisis la forme, puis l'étage.
 | **Script** | un enchaînement mécanique, sans jugement, qu'on relance tel quel |
 | **Hook** | ça doit se déclencher tout seul, de façon déterministe, sans que personne y pense |
 | **Skill** | une procédure qu'on redemande et qui demande du jugement |
-| **Sous-agent** | un travail volumineux ou une expertise à part, qui encombrerait le contexte de la session |
+| **Sous-agent** | un travail volumineux ou une expertise à part, qui encombrerait le contexte de la session ; **ou un geste qui demande peu de jugement**, fait pour moins cher à un modèle plus léger (`model: haiku` ou `sonnet` dans son frontmatter) — commence par vérifier que `koa:explorateur` ou `koa:executant` ne le couvrent pas déjà |
 | **Règle** | ça ne s'automatise pas, ça se rappelle : une page du QG (§ 3) |
 
 | Il sert à… | Il vit… |
@@ -142,6 +153,8 @@ Garde-fous :
   avec sa colonne « quand s'en servir » ; sa ligne de candidat en sort.
 - **Le gain se chiffre** : occurrences, coût évité par fois, coût de fabrication. Un outil qui coûte plus à
   écrire qu'il ne rendra en trois chantiers reste un candidat.
+- **Un sous-agent déclare toujours son `model`** : sans lui, il hérite de celui de la session, et n'économise rien.
+  Il dit dans sa `description` quand s'en servir et quand ne pas s'en servir : c'est elle qui le fait appeler.
 
 ## 4. Écrire comme au QG
 
@@ -166,6 +179,7 @@ page existante s'arrête (§ 4) ; ce qui vise N2 ou N1 se propose, toujours. Le 
 ## Écrit au QG               - [REGLES/consignes.md] … → la correction qui l'a fait naître
 ## Corrigé (ce qui a trompé) - [seed .claude/hooks/suivi.sh] … → ce qu'il faisait faire de faux
 ## Outillé                   - [tools/fusionner.sh] script, 3 occurrences (…, …, …), ~4 tours évités par fusion
+## Délégué                   - relevé des journaux de recette confié à koa:explorateur (sonnet) : ~30 lectures hors de ma session
 ## Candidat (n/3)            - « contrôler la CI puis fusionner » : 2/3 (orchestrateur c6, c7), noté à MOTEUR.md
 ## Proposé (issue à ouvrir) - equipe/<livre>, chapitre « … » : … — preuve : …, vu : …, … → <lien prérempli>
 ## Écart à une skill         - la consigne « … » fait faire autrement que koa:<skill> : … → à trancher par l'humain
@@ -173,5 +187,6 @@ page existante s'arrête (§ 4) ; ce qui vise N2 ou N1 se propose, toujours. Le 
 ```
 
 Le volet outillage se dit toujours, même vide : « Outillage : rien de répété » est une réponse ; son absence
-dit qu'il n'a pas été cherché. Puis rends compte : fichiers créés, enrichis, index mis à jour, outils et
+dit qu'il n'a pas été cherché. La ligne « Délégué » aussi : « rien de délégué » dit qu'on a fait chaque geste à son
+propre niveau, et c'est ce que la clôture suivante relira. Puis rends compte : fichiers créés, enrichis, index mis à jour, outils et
 propositions déposés. Ne committe pas : `/koa:clore` le fait, dépôt par dépôt, QG compris.

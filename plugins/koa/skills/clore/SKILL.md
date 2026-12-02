@@ -142,7 +142,7 @@ Il sort en erreur si un dépôt reste sale ou décalé de son amont : c'est un a
 ```
 ## Clôture — <rôle>, cluster <cluster>
 Capitalisation : 1 page au dépôt, 1 consigne au QG, 1 issue rédigée à ouvrir (<lien prérempli>) — ou « rien ».
-Outillage : 1 script créé (où), 1 candidat à 2/3 noté au QG, 1 hook corrigé — ou « rien de répété ».
+Outillage : 1 script créé (où), 1 candidat à 2/3 noté au QG, 1 hook corrigé ; délégué : relevés à koa:explorateur — ou « rien de répété ».
 Permissions : 1 accord donné dans l'onglet, à poser à la seed (le geste, le bloc) — ou « aucune demandée ».
 Tests : <dépôt> « <dernière ligne de la sortie> », par dépôt dont le code a changé.
 | Dépôt | Commits | Push | État final |
@@ -161,7 +161,7 @@ consigné sans destinataire si personne ne l'a demandé :
 ```
 CLÔTURE — <rôle>
 Capitalisation : <écrit, où ; proposé, où> — ou « rien »
-Outillage : <créé ou corrigé, où ; candidats et leur compte n/3> — ou « rien de répété »
+Outillage : <créé ou corrigé, où ; candidats et leur compte n/3 ; délégué, à quel sous-agent> — ou « rien de répété »
 Permissions : <chaque accord donné dans l'onglet, et ce qu'il faut poser à la seed> — ou « aucune demandée »
 Poussé : <dépôts ; branche capitalisation/… @<SHA complet> à fusionner> — ou « rien »
 Non refermé : <ce qui tourne ou reste sale> — ou « rien »
