@@ -68,15 +68,39 @@ def etat_au(borne, journal):
     return f"{heure(borne)}, dernier fait reçu de la Cantina — cette vue ne bouge qu'à l'actualisation"
 
 
+# Le verdict se lit là où le contrat l'écrit : « REVUE <id> — <VERDICT>, sur <SHA> », un suffixe entre l'identifiant et
+# le tiret toléré (« REVUE C26A1 (delta) — ACCEPTÉ »). Chercher un mot n'importe où dans la ligne prenait « … le refus
+# du n°12 est levé » pour un REFUSÉ (issue #19 de KoA).
+VERDICT_EN_TETE = re.compile(r"^\s*REVUE\s+\S+(?:\s*\([^)]*\))?\s*[—–:-]\s*(NON[_ ]CONCLUANT|REFUSE|ACCEPTE)")
+MOTS_VERDICT = {"non concluant": re.compile(r"\bNON[_ ]CONCLUANT\b"), "refusé": re.compile(r"\bREFUSE\b"),
+                "accepté": re.compile(r"\bACCEPTE(?:_AVEC_RESERVES)?\b")}
+ILLISIBLE = "illisible"
+
+
 def verdict(texte):
+    """« accepté », « refusé », « non concluant », ou « illisible » : pas de verdict, ou plusieurs qui se contredisent."""
     t = sans_accents(texte)
-    if "NON_CONCLUANT" in t or "NON CONCLUANT" in t:
-        return "non concluant"
-    if "REFUSE" in t:
-        return "refusé"
-    if "ACCEPTE" in t:
-        return "accepté"
-    return "illisible"
+    if m := VERDICT_EN_TETE.match(t):
+        return "non concluant" if m.group(1).startswith("NON") else "refusé" if m.group(1) == "REFUSE" else "accepté"
+    trouves = [nom for nom, motif in MOTS_VERDICT.items() if motif.search(t)]
+    return trouves[0] if len(trouves) == 1 else ILLISIBLE
+
+
+def verdicts_du_fait(f, ids):
+    """Les (mission, verdict) qu'une REVUE porte. Une finalisation sur plusieurs têtes en porte un par mission, séparés
+    par « ; » (« REVUE D … ACCEPTÉ ; C7 … ACCEPTÉ ; C5 … ACCEPTÉ_AVEC_RÉSERVES », issue #20 de KoA) : chaque mission du
+    registre nommée dans un segment prend le verdict de ce segment. Sinon, la mission que KoA a lue en tête."""
+    texte = f.get("Texte") or ""
+    paires = {}
+    for segment in re.sub(r"^\s*REVUE\b", "", texte).split(";"):
+        nommee = next((i for i in sorted(ids, key=len, reverse=True)
+                       if re.search(r"(?<![\w.-])" + re.escape(i) + r"(?![\w.-])", segment)), None)
+        trouves = [nom for nom, motif in MOTS_VERDICT.items() if motif.search(sans_accents(segment))]
+        if nommee and len(trouves) == 1:
+            paires.setdefault(nommee, trouves[0])
+    if len(paires) > 1:
+        return list(paires.items())
+    return [(f.get("Mission") or "", verdict(texte))]
 
 
 def lire_registre(data):
@@ -161,8 +185,20 @@ def lire_evenements(evenements):
 
 def suivre(missions, faits):
     """Ce que le journal dit de chaque mission : départ, revues, blocages, fin. Rien n'est déduit d'autre chose."""
-    suivi = {m["id"]: {"debut": None, "fin": None, "resultats": 0, "revues": [], "blocages": []} for m in missions}
+    suivi = {m["id"]: {"debut": None, "fin": None, "resultats": 0, "revues": [], "illisibles": [], "blocages": []}
+             for m in missions}
     for f in faits:
+        if f.get("Type") == "REVUE":
+            sha = SHA.search(f.get("Texte") or "")
+            for mission, lu in verdicts_du_fait(f, suivi):
+                if (s := suivi.get(mission)) is None:
+                    continue
+                revue = {"n": f.get("MessageId"), "par": f.get("Auteur"), "verdict": lu,
+                         "sha": sha.group(0) if sha else None, "quand": f["quand"]}
+                # Une REVUE sans verdict (une note de contrôle titrée REVUE) ne devient pas la dernière : elle a fait
+                # repasser 19 missions acceptées « en reprise » (issue #19 de KoA). Elle est gardée, pour être dite.
+                (s["illisibles"] if lu == ILLISIBLE else s["revues"]).append(revue)
+            continue
         s = suivi.get(f.get("Mission") or "")
         if s is None:
             continue
@@ -170,18 +206,31 @@ def suivre(missions, faits):
             s["debut"] = s["debut"] or f["quand"]
         elif f.get("Type") == "RÉSULTAT":
             s["resultats"] += 1
-        elif f.get("Type") == "REVUE":
-            sha = SHA.search(f.get("Texte") or "")
-            s["revues"].append({"n": f.get("MessageId"), "par": f.get("Auteur"), "verdict": verdict(f.get("Texte") or ""),
-                                "sha": sha.group(0) if sha else None, "quand": f["quand"]})
         elif f.get("Type") == "BLOCAGE":
             s["blocages"].append(f)
-    for s in suivi.values():
-        derniere = s["revues"][-1] if s["revues"] else None
-        s["acceptee"] = derniere if derniere and derniere["verdict"] == "accepté" else None
+    relecteurs = {m["id"]: {str(r).lstrip("@") for r in m.get("reviewers") or [] if str(r).strip()} for m in missions}
+    for mission, s in suivi.items():
+        s["acceptee"] = acceptation(s["revues"], relecteurs[mission])
         s["fin"] = s["acceptee"]["quand"] if s["acceptee"] else None
         s["refus"] = sum(1 for r in s["revues"] if r["verdict"] in ("refusé", "non concluant"))
     return suivi
+
+
+def acceptation(revues, attendus):
+    """La REVUE qui clôt l'acceptation, ou None. Chaque relecteur compte pour son dernier verdict : un REFUSÉ, de qui que
+    ce soit, remet la mission en reprise ; elle n'est acceptée que quand chaque relecteur de sa fiche a accepté, sur la
+    même tête s'ils en citent une (issue #19 de KoA : acceptée à la première des trois REVUE, retombée à la suivante).
+    Une fiche dont aucun relecteur n'a écrit — l'orchestrateur a relu seul — se juge sur ceux qui ont écrit."""
+    derniers = {}
+    for r in revues:
+        derniers[r["par"]] = r
+    if not derniers or any(r["verdict"] != "accepté" for r in derniers.values()):
+        return None
+    if attendus & derniers.keys() and not attendus <= derniers.keys():
+        return None
+    if len({r["sha"] for r in derniers.values() if r["sha"]}) > 1:
+        return None
+    return max(derniers.values(), key=lambda r: (r["quand"], r["n"] or 0))
 
 
 # --- Les attentes de l'humain -------------------------------------------------------------------------------------
@@ -458,6 +507,18 @@ def mesures(missions, suivi, faits, couts=None):
     return tableau(["Mesure", "Valeur"], lignes)
 
 
+def section_illisibles(suivi):
+    """Les REVUE dont le verdict ne s'est pas lu : écartées de l'état, elles se disent ici plutôt que de faire reculer une
+    mission sans un mot (issue #20 de KoA)."""
+    lignes = [[i, f"n°{r['n']}", r["par"]] for i, s in suivi.items() for r in s["illisibles"]]
+    if not lignes:
+        return ""
+    return ("\n## REVUE au verdict illisible\n\n"
+            "Ni ACCEPTÉ, ni REFUSÉ, ni NON_CONCLUANT après « REVUE <id> — » : elles ne comptent pas dans l'état de la mission. "
+            "Une revue se reposte au format « REVUE <id> — <VERDICT>, sur <SHA> ».\n\n"
+            + tableau(["Mission", "Message", "Par"], lignes))
+
+
 def render(data, evenements=None, couts=None):
     data = lire_registre(data)
     faits = lire_evenements(evenements) if evenements is not None else None
@@ -533,6 +594,7 @@ def render(data, evenements=None, couts=None):
              "\n## Écarts\n\n" + (tableau(["Mission", "Revues refusées", "Blocages"],
                                            [[i, str(s["refus"]), str(len(s["blocages"]))] for i, s in suivi.items()
                                             if s["refus"] or s["blocages"]]) if journal else "Pas mesuré.\n") +
+             section_illisibles(suivi) +
              "\n## Pas vérifié\n\n" + tableau(["Mission", "Pas vérifié"], [[m["id"], m.get("unverified")] for m in missions]) +
              "\n## File de l'humain\n\n" + file_humain +
              "\n## Mesures\n\n" + mesures(missions, suivi, faits, couts))

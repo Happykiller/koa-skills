@@ -11,7 +11,7 @@ RACINE = Path(__file__).resolve().parents[1]
 SCRIPT = RACINE / "plugins" / "koa" / "scripts" / "livrables.py"
 MODELE = RACINE / "plugins" / "koa" / "skills" / "mener-un-chantier" / "chantier.modele.json"
 sys.path.insert(0, str(SCRIPT.parent))
-from livrables import render  # noqa: E402
+from livrables import render, suivre, verdict  # noqa: E402
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -78,6 +78,14 @@ class Livrables(unittest.TestCase):
         self.assertIn("| Jalons d'intégration / ayant trouvé un défaut | 1 / 1 |", bilan)
         # Deux copies d'une même revue ne font pas deux revues.
         self.assertIn("| Missions au plan / parties / acceptées | 3 / 3 / 2 |", bilan)
+
+    def test_une_revue_au_verdict_illisible_se_dit_au_bilan(self):
+        journal = JOURNAL + [fait(11, "REVUE", "M1", "orchestrateur", "REVUE M1 contrôlée : rien à redire", "2026-11-01T11:20:00")]
+        bilan = render(self.registre, journal)["bilan.md"]
+        self.assertIn("## REVUE au verdict illisible", bilan)
+        self.assertIn("| M1 | n°11 | orchestrateur |", bilan)
+        self.assertIn("| M1 | l'API", bilan)  # toujours réalisée
+        self.assertNotIn("verdict illisible", render(self.registre, JOURNAL)["bilan.md"])
 
     def test_une_revue_plus_recente_qui_refuse_annule_l_acceptation(self):
         journal = JOURNAL + [fait(11, "REVUE", "M1", "cluster-a-tech-2", "REVUE M1 — REFUSÉ, sur " + "c" * 40, "2026-11-01T11:20:00")]
@@ -202,6 +210,48 @@ ATTENTES = JOURNAL + [
         "BLOCAGE — @cluster-a-po attend une permission depuis 120 s : seul l'humain peut répondre", "2026-11-01T14:02:00"),
     dit(26, "RÉSULTAT", "M3", "cluster-a-tech", "orchestrateur", "RÉSULTAT M3 — fait", "2026-11-01T14:30:00"),
 ]
+
+
+class LectureDesRevues(unittest.TestCase):
+    """Issues #19 et #20 de KoA : l'état d'une mission se trompait sur une REVUE à suffixe, sans verdict, à plusieurs
+    relecteurs ou à plusieurs têtes."""
+
+    MISSIONS = [{"id": "C26A1"}, {"id": "C26S1"}, {"id": "D"}, {"id": "C7"}, {"id": "C5"},
+                {"id": "F1", "reviewers": ["@r1", "@r2", "@r3"]}]
+
+    def etat(self, *revues):
+        faits = [dict(fait(i + 1, "REVUE", m, par, texte, "2026-11-30T10:00:00"), quand=i)
+                 for i, (m, par, texte) in enumerate(revues)]
+        return suivre(self.MISSIONS, faits)
+
+    def test_le_verdict_se_lit_en_tete(self):
+        self.assertEqual(verdict(f"REVUE C26A1 (delta) — ACCEPTÉ, sur {SHA_A}"), "accepté")
+        self.assertEqual(verdict("REVUE M1 — ACCEPTÉ, le refus du n°12 est levé"), "accepté")
+        self.assertEqual(verdict("REVUE M1 — REFUSÉ : le test ne passe pas"), "refusé")
+        self.assertEqual(verdict("REVUE C26S1 contrôlée : rien à redire"), "illisible")
+        self.assertEqual(verdict("REVUE M1 relue, ACCEPTÉ ici, REFUSÉ là"), "illisible")
+
+    def test_une_revue_sans_verdict_ne_devient_pas_la_derniere(self):
+        s = self.etat(("C26S1", "r", f"REVUE C26S1 — ACCEPTÉ, sur {SHA_A}"), ("C26S1", "orch", "REVUE C26S1 contrôlée : ok"))
+        self.assertIsNotNone(s["C26S1"]["acceptee"])
+        self.assertEqual(len(s["C26S1"]["illisibles"]), 1)
+
+    def test_une_finalisation_sur_plusieurs_tetes_credite_chaque_mission(self):
+        s = self.etat(("D", "orch", f"REVUE D — ACCEPTÉ ; C7 — ACCEPTÉ ; C5 — ACCEPTÉ_AVEC_RÉSERVES, sur {SHA_A}"))
+        self.assertTrue(all(s[m]["acceptee"] for m in ("D", "C7", "C5")))
+        s = self.etat(("D", "orch", "REVUE D — ACCEPTÉ ; C7 — REFUSÉ"))
+        self.assertIsNotNone(s["D"]["acceptee"])
+        self.assertIsNone(s["C7"]["acceptee"])
+
+    def test_plusieurs_relecteurs_acceptent_tous_sur_la_meme_tete(self):
+        ok = f"REVUE F1 — ACCEPTÉ, sur {SHA_A}"
+        self.assertIsNone(self.etat(("F1", "r1", ok))["F1"]["acceptee"])
+        self.assertIsNone(self.etat(("F1", "r1", ok), ("F1", "r2", ok), ("F1", "r3", "REVUE F1 — REFUSÉ"))["F1"]["acceptee"])
+        self.assertIsNone(self.etat(("F1", "r1", ok), ("F1", "r2", ok), ("F1", "r3", f"REVUE F1 — ACCEPTÉ, sur {SHA_B}"))["F1"]["acceptee"])
+        self.assertIsNotNone(self.etat(("F1", "r1", ok), ("F1", "r2", ok), ("F1", "r3", ok))["F1"]["acceptee"])
+        # Un relecteur qui refuse puis accepte compte pour son dernier verdict.
+        self.assertIsNotNone(self.etat(("F1", "r1", "REVUE F1 — REFUSÉ"), ("F1", "r1", ok), ("F1", "r2", ok),
+                                       ("F1", "r3", ok))["F1"]["acceptee"])
 
 
 class AttentesDeLHumain(unittest.TestCase):
