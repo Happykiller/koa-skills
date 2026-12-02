@@ -19,6 +19,11 @@ import unicodedata
 from pathlib import Path
 
 PAS_MESURE = "pas mesuré"
+
+# Ce qu'une mission peut viser (le niveau de la session qui l'exécute) : les listes qu'agent_ouvrir accepte. Fermées, comme
+# chez KoA : une valeur inconnue au registre se refuse plutôt que d'afficher un niveau que personne ne peut demander.
+MODELES_VISES = ("sonnet", "opus", "haiku", "fable")
+EFFORTS_VISES = ("low", "medium", "high", "xhigh", "max")
 NON_RENSEIGNE = "Non renseigné"
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
 
@@ -130,6 +135,10 @@ def lire_registre(data):
         inconnues = [d for d in dependances if d not in ids]
         if inconnues:
             raise ValueError(f"{m['id']} dépend de missions absentes du plan : {', '.join(map(str, inconnues))}")
+        for cle, permis in (("model", MODELES_VISES), ("effort", EFFORTS_VISES)):
+            valeur = m.get(cle, "")
+            if valeur not in ("", *permis):
+                raise ValueError(f"{m['id']} : {cle} « {valeur} » inconnu — {', '.join(permis)}, ou rien")
     return data
 
 
@@ -439,6 +448,27 @@ def ligne_cout(libelle, cout):
             jetons(cout.get("CacheCree", 0)), jetons(cout.get("Sortie", 0))]
 
 
+def vise(mission):
+    """Le niveau que le plan visait pour cette mission, ou un tiret : un plan qui n'en dit rien ne visait rien."""
+    parts = [mission.get("model") or "", mission.get("effort") or ""]
+    return " / ".join(p or "?" for p in parts) if any(parts) else "—"
+
+
+def hors_vise(mission, cout):
+    """Vrai si la mission a tourné à un autre niveau que celui visé. Un sous-agent moins cher ne fait pas un écart : le modèle
+    visé doit seulement être parmi ceux mesurés. Rien de mesuré, rien à comparer."""
+    if not cout or not cout.get("Modeles"):
+        return False
+    modele, effort = mission.get("model") or "", mission.get("effort") or ""
+    if modele and not any(modele in str(m) for m in cout.get("Modeles") or []):
+        return True
+    return bool(effort and cout.get("Efforts") and effort not in cout.get("Efforts"))
+
+
+def cellule_vise(mission, cout):
+    return vise(mission) + (" (écart)" if hors_vise(mission, cout) else "")
+
+
 def lire_couts(couts):
     if couts is None:
         return None
@@ -456,14 +486,18 @@ def section_couts(missions, couts):
     # Une mission lancée hors du registre a coûté quand même : elle se voit, et l'écart avec le plan aussi.
     ids = connues + sorted(i for i in par_mission if i not in connues)
     # Pas de tour attribué : un tiret, pas un zéro, car rien ne dit que la mission n'a rien coûté.
-    lignes = [ligne_cout(i, par_mission[i]) if i in par_mission else [i, *["—"] * 6] for i in ids]
-    lignes.append(ligne_cout("hors mission", couts.get("HorsMission") or {}))
-    lignes.append(ligne_cout("total", couts.get("Total") or {}))
+    par_id = {m["id"]: m for m in missions}
+    # Le visé en dernière colonne : le niveau que le plan avait choisi, face à celui qu'on a mesuré (épic 247 de KoA).
+    lignes = [(ligne_cout(i, par_mission[i]) if i in par_mission else [i, *["—"] * 6]) + [cellule_vise(par_id.get(i, {}), par_mission.get(i))]
+              for i in ids]
+    lignes.append(ligne_cout("hors mission", couts.get("HorsMission") or {}) + [""])
+    lignes.append(ligne_cout("total", couts.get("Total") or {}) + [""])
     note = ("\nLes totaux sont exacts. L'attribution est approchée : un tour compte pour la mission du dernier message "
-            "que son agent a envoyé ou reçu. « hors mission » : prise de poste, coordination, finalisation et clôture.\n")
+            "que son agent a envoyé ou reçu. « hors mission » : prise de poste, coordination, finalisation et clôture. "
+            "« Visé » : le modèle et l'effort que le plan choisissait ; « écart » quand la mission a tourné à un autre niveau.\n")
     if couts.get("NonMesures"):
         note += f"\nTranscript non lu, ces chiffres sont donc des minimums : {clean(couts['NonMesures'])}.\n"
-    return tableau(["Mission", "Modèle", "Effort", "Tours", "Lus en cache", "Créés en cache", "Sortie"], lignes) + note
+    return tableau(["Mission", "Modèle", "Effort", "Tours", "Lus en cache", "Créés en cache", "Sortie", "Visé"], lignes) + note
 
 
 def lignes_cout_total(couts):
@@ -479,6 +513,19 @@ def lignes_cout_total(couts):
         ["Modèle / effort", f"{valeurs(total, 'Modeles')} / {valeurs(total, 'Efforts')}"],
         ["Part des tours hors mission", f"{part} %"],
     ]
+
+
+def ligne_niveaux(missions, couts):
+    """Combien de missions visaient un niveau, et combien ont tourné à un autre : ce que le REX relit pour régler la grille."""
+    visees = [m for m in missions if m.get("model") or m.get("effort")]
+    if couts is None:
+        return [["Missions au niveau visé", PAS_MESURE]]
+    if not visees:
+        return [["Missions au niveau visé", "aucun niveau visé au plan"]]
+    par_mission = couts["Missions"]
+    ecarts = [m["id"] for m in visees if hors_vise(m, par_mission.get(m["id"]))]
+    return [["Missions à un niveau visé / hors du niveau visé",
+             f"{len(visees)} / {len(ecarts)}" + (f" ({', '.join(ecarts)})" if ecarts else "")]]
 
 
 def lignes_attente(faits, depart=None):
@@ -518,6 +565,7 @@ def mesures(missions, suivi, faits, couts=None):
         ["Du premier départ à la dernière acceptation", duree(min(debuts), max(fins)) if debuts and fins else PAS_MESURE],
         *lignes_attente(faits, min(debuts) if debuts else None),
         *lignes_cout_total(couts),
+        *ligne_niveaux(missions, couts),
     ]
     return tableau(["Mesure", "Valeur"], lignes)
 
@@ -974,6 +1022,7 @@ def couts_suivi(missions, couts):
         return '<p class="meta">Pas mesuré : la génération n\'a pas reçu les coûts, relevés par KoA à chaque actualisation.</p>'
     par_mission = couts["Missions"]
     connues = [m["id"] for m in missions]
+    par_id = {m["id"]: m for m in missions}
     ids = connues + sorted(i for i in par_mission if i not in connues)
     corps = []
     for libelle, cout, classe in ([(i, par_mission.get(i), "") for i in ids] +
@@ -981,13 +1030,15 @@ def couts_suivi(missions, couts):
                                    ("total", couts.get("Total") or {}, ' class="total"')]):
         cellules = ([valeurs(cout, "Modeles"), valeurs(cout, "Efforts"), str(cout.get("Tours", 0)), jetons(cout.get("CacheLu", 0)),
                      jetons(cout.get("CacheCree", 0)), jetons(cout.get("Sortie", 0))] if cout is not None else ["—"] * 6)
+        cellules.append(cellule_vise(par_id[libelle], cout) if libelle in par_id else "")
         corps.append(f'<tr{classe}><td class="mono">{h(libelle)}</td>' + "".join(f'<td class="num">{h(c)}</td>' for c in cellules) + "</tr>")
     note = ("Les totaux sont exacts. L'attribution est approchée : un tour compte pour la mission du dernier message que son "
-            "agent a envoyé ou reçu. « hors mission » : prise de poste, coordination, finalisation et clôture.")
+            "agent a envoyé ou reçu. « hors mission » : prise de poste, coordination, finalisation et clôture. « Visé » : le modèle "
+            "et l'effort que le plan choisissait ; « écart » quand la mission a tourné à un autre niveau.")
     if couts.get("NonMesures"):
         note += f" Transcript non lu, ces chiffres sont donc des minimums : {h(couts['NonMesures'])}."
     return ('<div class="cadre"><table class="serre"><thead><tr><th>Mission</th><th>Modèle</th><th>Effort</th><th>Tours</th>'
-            '<th>Lus en cache</th><th>Créés en cache</th><th>Sortie</th></tr></thead><tbody>' + "".join(corps) +
+            '<th>Lus en cache</th><th>Créés en cache</th><th>Sortie</th><th>Visé</th></tr></thead><tbody>' + "".join(corps) +
             f'</tbody></table></div><p class="meta">{note}</p>')
 
 

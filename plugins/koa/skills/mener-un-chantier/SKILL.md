@@ -30,8 +30,8 @@ chaque fois que cette skill te fait demander, c'est un dialogue.
 
 Le chantier tient dans **une source** : `docs/chantiers/<chantier>/chantier.json`, au format de
 `${CLAUDE_PLUGIN_ROOT}/skills/mener-un-chantier/chantier.modele.json` — le plan, les « Fini quand », les risques, les
-décisions, les observations, les capacités, le titre de chaque vague (`waves`) et la **durée prévue de chaque mission**
-(`estimate_min`, le « Prévu » de sa fiche). Tu n'y écris **ni heure ni état** : qui a reçu sa mission et quand, quelle
+décisions, les observations, les capacités, le titre de chaque vague (`waves`), la **durée prévue de chaque mission**
+(`estimate_min`, le « Prévu » de sa fiche) et le **niveau qu'elle vise** (`model`, `effort` : § 4). Tu n'y écris **ni heure ni état** : qui a reçu sa mission et quand, quelle
 `REVUE` a conclu quoi sur quel SHA, quel `BLOCAGE`, KoA les tient dans le journal de la table.
 
 **Actualiser** = `chantier_actualiser` (`table`, `chantier`, `generateur` : `${CLAUDE_PLUGIN_ROOT}/scripts/livrables.py`).
@@ -97,6 +97,15 @@ poste seulement** : une conversation reste dans la distro où elle a tourné, et
 autre poste que celui noté, ne passe pas `reprendre` — KoA le refuserait — : ouvre un agent neuf avec une fiche qui
 porte le contexte utile, et remplace l'identifiant et le poste au registre à sa fermeture.
 
+**Chaque agent s'ouvre à son niveau.** Un agent ne change ni de modèle ni d'effort en cours de session : c'est à
+l'ouverture que tu le décides, par `agent_ouvrir` (`modele`, `effort`), d'après les missions qu'il portera (§ 4).
+Ouvert sans rien demander, il prend le défaut du compte, que l'éditeur peut changer sans prévenir — c'est ainsi que
+toute une équipe tournait au même niveau, de la corvée à la conception. Note le niveau de chaque session au registre
+(`team` : « @cluster-a-tech (sonnet, high) »). Deux niveaux pour un même rôle sont deux files de travail : un second
+agent du rôle, si le budget le permet ; sinon, la file prend le plus haut niveau de ses missions. Changer le niveau
+d'un agent ouvert, c'est le clore puis le reprendre (`agent_ouvrir` avec `reprendre`, `modele`, `effort`) : une prise
+de poste de plus, à garder pour une erreur de plan.
+
 ## 3. Le tour de table : consulter et auditer
 
 Une `CONSULTATION`, **un seul envoi** (`cantina_dire`, `a` : toutes les adresses des spécialistes concernés).
@@ -130,6 +139,23 @@ Range l'audit au registre (`readiness` : `role`, `gesture`, `touches`, `state` =
 Le plan au format de « Le chantier », écrit dans `chantier.json` : features et leurs branches `feature/<nom>`,
 missions rangées en **vagues** (`wave`, `depends_on`), « Relu par » tiré de la matrice « Qui intervient ».
 Actualise : `genere/plan.md` porte le tableau et le Gantt.
+
+**Le niveau de chaque mission** (`model` : `sonnet`, `opus`, `haiku`, `fable` ; `effort` : `low`, `medium`, `high`,
+`xhigh`, `max`). La dépense suit la difficulté, pas le rôle : un même Tech renomme un champ et conçoit un schéma. Pars
+de cette grille, et écarte-t'en en le disant au plan :
+
+| La mission | Modèle | Effort |
+|---|---|---|
+| mécanique : appliquer un patron, monter une version, recopier, rejouer un outil du `MOTEUR.md` — « Fini quand » vérifiables par une commande | `sonnet` | `medium` |
+| relevé, inventaire, lecture de journaux, sans décision | `sonnet` | `low` |
+| développement courant, C1 | `sonnet` | `high` |
+| développement C2, jalon d'intégration, correction d'un `BLOQUANT` | `opus` | `high` |
+| conception, migration de données, C3, diagnostic qu'une première tentative n'a pas tranché | `opus` | `xhigh` |
+| revue | le niveau de la mission relue, au moins | |
+
+`max` et `fable` ne se posent que sur décision de l'humain, au cadrage : ils coûtent sans borne. Le niveau se présente
+avec le plan (§ 4, la validation) ; `genere/plan.md` le met face au niveau mesuré, mission par mission (« Visé »,
+« écart »). Ta propre session, ouverte par l'humain, tient son niveau de lui ou de sa seed (`agent.effort`).
 
 **Jalons d'intégration.** Quand deux missions se rencontrent — une API et son consommateur, un schéma et ce qui le
 lit, une configuration, une migration —, le plan porte un **jalon** : une petite mission `I<n>` de la vague qui suit,
@@ -165,7 +191,8 @@ par l'agent concerné, qui le confirme ; la ligne passe alors à `éprouvé`. Pu
 Pour chaque mission de la vague : sa fiche `missions/M<n>.md`, **SMART** — un résultat, des « Fini quand » mesurables
 et numérotés, atteignable par son seul exécutant, des « Contraintes », un « Prévu » — reporté en `estimate_min` au
 registre, faute de quoi ni l'avancement ni la couleur des durées ne se lisent —, commitée ; un message
-`MISSION M<n>` qui en donne l'adresse au SHA, envoyé **à l'exécutant et à ses relecteurs ensemble**. La fiche dit à qui répondre : le `RÉSULTAT` aux relecteurs
+`MISSION M<n>` qui en donne l'adresse au SHA, envoyé **à l'exécutant et à ses relecteurs ensemble** — un exécutant dont la session n'est pas au niveau de la mission
+est une erreur de plan, pas un détail : corrige l'attribution avant l'envoi. La fiche dit à qui répondre : le `RÉSULTAT` aux relecteurs
 qu'elle nomme, **pas à toi** tant qu'il y en a un, et à toi `BLOCAGE` et `QUESTION`. Te mettre en copie te réveille pour
 un message sur lequel tu n'as rien à faire. Les missions d'une vague partent ensemble. Un secret se cite par son identifiant au coffre (`coffre_lister`), jamais par sa valeur.
 L'heure de départ est celle du message : ne la note pas.
@@ -289,6 +316,11 @@ fait, sa preuve, la cause établie ou l'hypothèse, le coût s'il se mesure, la 
 mesures que le journal permet. **Chaque attente de l'humain après le lancement est une observation**, rapprochée de
 l'audit : le geste était-il à la liste de départ ? Si oui, pourquoi l'essai à blanc ne l'a-t-il pas montré ? Sinon,
 quelle rubrique de l'`AVIS` l'aurait fait voir ?
+
+**Le niveau aussi est une observation.** Le bilan compte les missions hors du niveau visé : chacune dit pourquoi — une
+attribution changée en route, une session ouverte sans niveau. Une mission qui a coûté beaucoup de tours au niveau bas
+(reprises, revues refusées) visait trop bas ; une corvée en `opus` visait trop haut. Range l'écart qui se répète au QG,
+comme règle de grille pour ce cluster.
 
 **La page de suivi devient le bilan.** Passe au registre `closed: true`, les critères d'acceptation du cadrage confrontés
 au résultat (`acceptance` : `criterion`, `state` — `réalisé`, `non réalisé` ou `pas vérifié` —, `evidence`) et les

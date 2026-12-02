@@ -588,3 +588,42 @@ class NoteDeLivraison(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NiveauVise(unittest.TestCase):
+    """Le modèle et l'effort que le plan vise pour chaque mission, face à ceux mesurés : sur les chantiers de novembre 2026,
+    97 agents sur 103 étaient ouverts sans en demander, et tournaient tous au défaut du compte (épic 247 de KoA)."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+
+    def test_le_vise_se_lit_face_au_mesure_et_un_effort_mesure_parmi_d_autres_n_est_pas_un_ecart(self):
+        plan = render(self.registre, JOURNAL, COUTS)["plan.md"]
+        self.assertIn("| M1 | claude-sonnet-5-5 | medium, high | 15 | 1,23 M | 12,5 k | 6,2 k | sonnet / high |", plan)
+        self.assertIn("| M2 | — | — | — | — | — | — | sonnet / medium |", plan)
+
+    def test_un_autre_modele_que_le_vise_est_un_ecart(self):
+        self.registre["missions"][0]["model"] = "opus"
+        rendu = render(self.registre, JOURNAL, COUTS)
+        self.assertIn("| opus / high (écart) |", rendu["plan.md"])
+        self.assertIn("| Missions à un niveau visé / hors du niveau visé | 3 / 1 (M1) |", rendu["bilan.md"])
+
+    def test_un_sous_agent_moins_cher_n_est_pas_un_ecart(self):
+        self.registre["missions"][0]["model"] = "opus"
+        couts = copy.deepcopy(COUTS)
+        couts["Missions"]["M1"]["Modeles"] = ["claude-haiku-5-5", "claude-opus-5-5"]
+        self.assertIn("| opus / high |", render(self.registre, JOURNAL, couts)["plan.md"])
+
+    def test_un_niveau_inconnu_se_refuse(self):
+        for cle, valeur in (("model", "opus[1m]"), ("effort", "ultra")):
+            registre = copy.deepcopy(self.registre)
+            registre["missions"][0][cle] = valeur
+            with self.assertRaises(ValueError):
+                render(registre)
+
+    def test_un_plan_sans_niveau_le_dit_et_la_page_porte_la_colonne(self):
+        for m in self.registre["missions"]:
+            m.pop("model"), m.pop("effort")
+        rendu = render(self.registre, JOURNAL, COUTS)
+        self.assertIn("| Missions au niveau visé | aucun niveau visé au plan |", rendu["bilan.md"])
+        self.assertIn("<th>Visé</th>", rendu["suivi.html"])
