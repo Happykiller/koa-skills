@@ -494,6 +494,21 @@ class FusionParGit(unittest.TestCase):
     def test_une_fusion_illisible_est_refusee(self):
         self.refuses(['git merge --no-ff -m "pas fermé ' + SHA], "ne se lit pas", cwd=depot("develop"))
 
+    def test_une_fiche_ecrite_par_document_ici_ne_fusionne_rien(self):
+        # Issue #18 : l'apostrophe du corps rendait la commande illisible, et `merge-base` passait pour `merge`.
+        fiche = "cat > f.md <<'EOF2'\nL'agent vérifie : git merge-base --is-ancestor a b\ngit merge feature/x\nEOF2"
+        self.permis([fiche, fiche.replace("<<'EOF2'", "<<-EOF2"), "git merge-base --is-ancestor a b 'pas fermé"],
+                    cwd=depot("develop"))
+        # Ce que le document-ici donne à une coquille s'exécute : il reste lu.
+        self.refuses(["bash <<'EOF'\ngit merge feature/x\nEOF", "cat <<'EOF' | sh\ngit merge feature/x\nEOF"],
+                     "SHA complet", cwd=depot("develop"))
+
+    def test_un_sha_affecte_dans_la_commande_se_lit(self):
+        self.permis([f"S={SHA}; git merge --no-ff $S", f"S={SHA} && git merge --no-ff ${{S}}"], cwd=depot("develop"))
+        self.refuses(["S=feature/x; git merge --no-ff $S"], "SHA complet", cwd=depot("develop"))
+        self.refuses(["git merge --no-ff $S", "S=$(git rev-parse x); git merge $S"], "écris le SHA en clair",
+                     cwd=depot("develop"))
+
 
 class GardeQuiPlante(unittest.TestCase):
     """Un garde qui plante sortait en code 1 : Claude Code le lit comme une erreur non bloquante, et

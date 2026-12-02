@@ -201,6 +201,49 @@ def lire_configuration(projet):
         return None, f"{chemin} : {e}"
 
 
+# Un document-ici ouvert par `cat` ou `tee` sans tube n'est que du texte écrit dans un fichier : une
+# fiche qui documente `git merge-base` ne fusionne rien (issue #18). Son corps est retiré avant tout
+# jugement — et lui seul : `bash <<EOF`, ou `cat <<EOF | sh`, exécutent ce qu'ils portent, et restent lus.
+OUVERTURE_DONNEES = re.compile(r"""^\s*(?:cat|tee)\b[^|]*?<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2[^|]*$""")
+
+
+def sans_corps_de_donnees(commande):
+    """La commande sans le corps de ses documents-ici de données (`cat > f <<'EOF'` … `EOF`)."""
+    lignes, gardees, i = commande.split("\n"), [], 0
+    while i < len(lignes):
+        gardees.append(lignes[i])
+        ouverture = OUVERTURE_DONNEES.match(lignes[i].rstrip("\r"))
+        i += 1
+        if not ouverture:
+            continue
+        tiret, borne = ouverture.group(1), ouverture.group(3)
+        fin = next((j for j in range(i, len(lignes))
+                    if (lignes[j].rstrip("\r").lstrip("\t") if tiret else lignes[j].rstrip("\r")) == borne), None)
+        if fin is None:
+            continue  # sans borne de fin, ce n'est pas un document-ici qu'on sait délimiter : tout reste lu
+        i = fin + 1
+    return "\n".join(gardees)
+
+
+def developper(segments):
+    """Les segments où `$S` et `${S}` prennent la valeur littérale qu'un segment précédent leur a
+    affectée (`S=<SHA>; git merge --no-ff $S`, issue #18). Une valeur qui porte encore un `$` ou une
+    apostrophe inverse n'est pas connue ici : le mot reste tel quel, et le jugement le refuse."""
+    valeurs, sortie = {}, []
+    for mots in segments:
+        mots = [re.sub(r"^\$(?:\{([A-Za-z_]\w*)\}|([A-Za-z_]\w*))$",
+                       lambda m: valeurs.get(m.group(1) or m.group(2), m.group(0)), mot) for mot in mots]
+        sortie.append(mots)
+        if mots and all(AFFECTATION.match(mot) for mot in mots):
+            for mot in mots:
+                nom, valeur = mot.split("=", 1)
+                if "$" in valeur or "`" in valeur:
+                    valeurs.pop(nom, None)
+                else:
+                    valeurs[nom] = valeur
+    return sortie
+
+
 def mots_par_segment(commande):
     """Les mots de chaque segment de la commande. Lève ValueError quand shlex ne sait pas la lire."""
     # Une continuation de ligne n'est pas une fin de commande : ramenée à `;`, elle deviendrait un
@@ -390,9 +433,11 @@ def fusion_sans_tete(mots, dossier, protegees, courante=None):
         i += 1
     if len(tetes) == 1 and SHA_COMPLET.fullmatch(tetes[0]):
         return None
+    variable = (". Une variable dont la valeur ne se lit pas dans la commande ne compte pas : écris le SHA en clair"
+                if any("$" in t for t in tetes) else "")
     return (f"« {branche} » est une branche protégée : on y fusionne la tête que la REVUE a acceptée, par "
             "son SHA complet (40 caractères) — `git merge --no-ff <SHA>` —, pas une branche qui a pu bouger "
-            "depuis. Pour seulement te mettre à jour : `git merge --ff-only`")
+            "depuis. Pour seulement te mettre à jour : `git merge --ff-only`" + variable)
 
 
 def poussee_vers_protegee(mots, dossier, protegees):
@@ -510,12 +555,13 @@ def juger_fusion(commande, dossier=None, projet=None):
             return "deny", ("Garde-fous KoA : cette commande parle de poussée ou de fusion et ne se lit "
                             "pas (guillemets non fermés ?). On refuse ce qu'on n'a pas su lire : "
                             "récris-la sur une ligne lisible.")
-        if re.search(r"\bgit\s+(?:-\S+\s+)*merge\b", commande):
+        if re.search(r"\bgit\s+(?:-\S+\s+)*merge(?![\w-])", commande):  # `merge-base` ne fusionne rien
             return "deny", ("Garde-fous KoA : cette commande fusionne (git merge) et ne se lit pas "
                             "(guillemets non fermés ?). Pour une fusion, on refuse ce qu'on n'a pas su "
                             "lire : récris-la sur une ligne lisible.")
         return None, None
 
+    segments = developper(segments)
     decision, raison = juger_gestes_de_tous(segments, dossier or os.getcwd(), projet)
     if decision:
         return decision, raison
@@ -620,7 +666,7 @@ def chemin_de_configuration(projet):
 def decider(entree, projet):
     """Rend (décision, raison) ; décision None quand la commande n'est ni une fusion à refuser, ni un
     déploiement."""
-    commande = (entree.get("tool_input") or {}).get("command") or ""
+    commande = sans_corps_de_donnees((entree.get("tool_input") or {}).get("command") or "")
     decision, raison = juger_fusion(commande, entree.get("cwd") or projet, projet)
     if decision:
         return decision, raison
