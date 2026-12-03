@@ -266,6 +266,9 @@ HUMAIN = "humain"
 PERMISSION = re.compile(r"@([\w.-]+) attend une permission depuis (\d+) s")
 LEVEE = "ATTENTE LEVÉE"
 LEVEE_QUI = re.compile(r"@([\w.-]+)")
+# Une QUESTION écrite après le dialogue avec l'humain porte déjà sa réponse : elle ne fait attendre personne (issue #22
+# de KoA, une attente fictive de 1 h 51 et 30 % au REX au lieu de 2 %).
+REPONSE_PORTEE = re.compile(r"R[ÉE]PONSE de l['’]humain", re.IGNORECASE)
 
 
 def attentes_humain(faits):
@@ -278,6 +281,8 @@ def attentes_humain(faits):
     - **décision** : un agent écrit sa QUESTION ou son BLOCAGE à @humain. L'attente court jusqu'à ce que l'humain lui
       écrive à la table, ou jusqu'à son premier message qui nomme l'humain — celui qui relaie sa réponse (« l'humain a
       décidé… ») — ou sa clôture. Un pilote coordonne en attendant : son message suivant ne dit rien de la réponse.
+      Celle qui porte déjà « RÉPONSE de l'humain » dans le même message est close à son propre horodatage : le dialogue
+      a eu lieu avant qu'elle ne s'écrive.
     Une attente encore ouverte au dernier fait a `fin` à None : elle se mesure jusqu'au dernier fait, et se dit en cours."""
     attentes, ouvertes = [], {}
 
@@ -314,7 +319,10 @@ def attentes_humain(faits):
         if f.get("Destinataire") == HUMAIN and type_ in ("QUESTION", "BLOCAGE"):
             a = {"qui": auteur, "cause": "décision", "mission": f.get("Mission"), "debut": f["quand"], "fin": None,
                  "n": f.get("MessageId")}
-            ouvertes[(auteur, "décision")] = a
+            if REPONSE_PORTEE.search(texte):
+                a["fin"] = f["quand"]
+            else:
+                ouvertes[(auteur, "décision")] = a
             attentes.append(a)
     return sorted(attentes, key=lambda a: (a["debut"], a["qui"]))
 
