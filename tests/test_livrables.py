@@ -332,6 +332,19 @@ class AttentesDeLHumain(unittest.TestCase):
         self.assertIn("| orchestrateur | M2 | décision | 01/11 11:20 | 01/11 11:40 | 0 h 20 | n°20 |",
                       render(self.registre, journal)["rex.md"])
 
+    def test_une_question_qui_porte_sa_reponse_ne_fait_attendre_personne(self):
+        # Issue #22 de KoA : la QUESTION posée après le dialogue, avec la RÉPONSE dans le même message, comptait 1 h 51.
+        journal = ATTENTES[:-7] + [
+            dit(20, "QUESTION", "M2", "orchestrateur", "humain",
+                "QUESTION M2 — validation du plan (dialogue)\n    RÉPONSE de l'humain (01/11 11:20) : « option a »",
+                "2026-11-01T11:20:00"),
+            dit(21, "MISSION", "M3", "orchestrateur", "cluster-a-tech", "MISSION M3 — la suite", "2026-11-01T11:25:00"),
+            dit(26, "RÉSULTAT", "M3", "cluster-a-tech", "orchestrateur", "RÉSULTAT M3 — fait", "2026-11-01T13:10:00"),
+        ]
+        rex = render(self.registre, journal)["rex.md"]
+        self.assertIn("| orchestrateur | M2 | décision | 01/11 11:20 | 01/11 11:20 | 0 h 00 | n°20 |", rex)
+        self.assertIn("| Attente de l'humain après le lancement (cible : 0) | 0 min |", rex)
+
     def test_les_attentes_se_voient_en_rouge_au_gantt(self):
         self.assertIn("    section Attente de l'humain", self.vues["plan.md"])
         self.assertIn("    cluster-a-tech permission :crit, H2, 2026-11-01T11:59, 2026-11-01T13:59", self.vues["plan.md"])
