@@ -359,6 +359,12 @@ def section_attentes(attentes, borne, journal):
             "après le lancement appelle une observation au REX.\n")
 
 
+def motif(mission):
+    """Le « Pourquoi » d'une mission non réalisée : `note`, le champ que nomme la skill et que lit déjà la page de suivi.
+    `gap` reste lu à défaut, pour les registres écrits avant l'issue 23 de KoA, où le bilan seul le lisait."""
+    return mission.get("note") or mission.get("gap")
+
+
 def etat(mission, s, avec_journal):
     if not avec_journal:
         return clean(mission.get("state") or PAS_MESURE)
@@ -661,7 +667,7 @@ def render(data, evenements=None, couts=None):
              "Les verdicts cités sont les déclarations des relecteurs, à leur numéro de message : ce bilan ne les certifie pas.\n\n"
              "## Réalisé\n\n" + tableau(["Mission", "Résultat", "Preuve"], [[m["id"], m.get("result"), preuve(m)] for m in faites]) +
              "\n## Non réalisé\n\n" + tableau(["Mission", "État", "Pourquoi"],
-                                              [[m["id"], etat(m, suivi[m["id"]], journal), m.get("gap")] for m in restantes]) +
+                                              [[m["id"], etat(m, suivi[m["id"]], journal), motif(m)] for m in restantes]) +
              "\n## Choix structurants\n\n" + tableau(["Décision", "Motif"], [[d.get("decision"), d.get("reason")] for d in data["decisions"]]) +
              "\n## Écarts\n\n" + (tableau(["Mission", "Revues refusées", "Blocages"],
                                            [[i, str(s["refus"]), str(len(s["blocages"]))] for i, s in suivi.items()

@@ -77,7 +77,18 @@ class Livrables(unittest.TestCase):
         self.assertIn("| I1 | en reprise |", bilan)
         self.assertIn("| Jalons d'intégration / ayant trouvé un défaut | 1 / 1 |", bilan)
         # Deux copies d'une même revue ne font pas deux revues.
-        self.assertIn("| Missions au plan / parties / acceptées | 3 / 3 / 2 |", bilan)
+        self.assertIn("| Missions au plan / parties / acceptées | 4 / 3 / 2 |", bilan)
+
+    def test_le_motif_d_une_mission_abandonnee_se_lit_dans_note(self):
+        # Issue 23 de KoA : la skill et le modèle disent `note`, le bilan lisait `gap` et sortait « Non renseigné ».
+        bilan = render(self.registre, JOURNAL)["bilan.md"]
+        self.assertIn("| M4 | abandonnée | absorbée par M1, qui livre la session entière |", bilan)
+
+    def test_un_registre_ancien_qui_ecrit_gap_garde_son_motif(self):
+        m4 = next(m for m in self.registre["missions"] if m["id"] == "M4")
+        m4["gap"] = m4.pop("note")
+        bilan = render(self.registre, JOURNAL)["bilan.md"]
+        self.assertIn("| M4 | abandonnée | absorbée par M1, qui livre la session entière |", bilan)
 
     def test_une_revue_au_verdict_illisible_se_dit_au_bilan(self):
         journal = JOURNAL + [fait(11, "REVUE", "M1", "orchestrateur", "REVUE M1 contrôlée : rien à redire", "2026-11-01T11:20:00")]
@@ -408,7 +419,7 @@ class PageDeSuivi(unittest.TestCase):
         # 45 + 30 prévues faites, sur 45 + 30 + 20 + 50.
         self.assertIn("<span>Avancement</span><b>52 %</b>", self.page)
         self.assertIn("pondéré par les durées prévues", self.page)
-        self.assertIn("<span>Faites</span><b>2</b><small>sur 4</small>", self.page)
+        self.assertIn("<span>Faites</span><b>2</b><small>sur 5</small>", self.page)
 
     def test_l_heure_de_mise_a_jour_et_le_temps_depuis_viennent_tout_en_haut(self):
         self.assertLess(self.page.index('<div class="page">'), self.page.index('class="fraicheur"'))
@@ -619,7 +630,7 @@ class NiveauVise(unittest.TestCase):
         self.registre["missions"][0]["model"] = "opus"
         rendu = render(self.registre, JOURNAL, COUTS)
         self.assertIn("| opus / high (écart) |", rendu["plan.md"])
-        self.assertIn("| Missions à un niveau visé / hors du niveau visé | 3 / 1 (M1) |", rendu["bilan.md"])
+        self.assertIn("| Missions à un niveau visé / hors du niveau visé | 4 / 1 (M1) |", rendu["bilan.md"])
 
     def test_un_sous_agent_moins_cher_n_est_pas_un_ecart(self):
         self.registre["missions"][0]["model"] = "opus"
