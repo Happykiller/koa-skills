@@ -22,6 +22,8 @@ pour toute l'équipe.
    analyse statique, typage — tests compris —, **les tests de ce que tu as touché** (modules modifiés et ce
    qui en dépend directement), build. La suite complète se joue à la **finalisation** de la feature, pas à
    chaque mission (livre `equipe/table`, « Finaliser et livrer »). Garde la dernière ligne de chaque sortie. Avant de croire un vert, vide les caches de compilation des tests.
+   Une sortie vide avec un code 0 n'est pas un vert : un outil privé de sa connexion peut ne rien dire et réussir.
+   Ces rejeux comptés se délèguent à `koa:rejoueur`, qui n'écrit rien.
 3. **Cocher chaque critère « Fini quand »** de la mission, un par un, avec sa preuve : le test qui le
    couvre, la commande qui le montre, la capture d'un écran cliqué. Un critère sans preuve n'est pas
    coché.
@@ -29,7 +31,10 @@ pour toute l'équipe.
    - un contrat publié : régénéré, et ses consommateurs vérifiés ;
    - une surface d'API : un bout-en-bout réel avec le rôle minimal et un rôle refusé ;
    - un écran : le scénario cliqué ;
-   - des données : migration prouvée aller, retour, idempotente.
+   - des données : migration prouvée aller, retour, idempotente ;
+   - un montant, un calcul : l'attendu se recalcule **depuis les données sources** (le jeu d'essai, le ticket), jamais
+     depuis ce que le produit a stocké. Au chantier c30 du cluster A, un recalcul parti des valeurs stockées a validé
+     l'écart qu'il devait trouver.
 5. **Écrire « Pas vérifié »** : ce que tu n'as pas pu exécuter, et pourquoi. Jamais vide par politesse :
    « rien » se justifie.
 6. **Livrer la tête** (le SHA complet) avec ce rapport, en un seul message — c'est lui que le relecteur
@@ -40,7 +45,9 @@ pour toute l'équipe.
 Le `RÉSULTAT` au format du livre `equipe/table` (« Répondre à une mission »), qui fait foi : ce geste ne le
 recopie pas. Il commence par l'identifiant de la mission (`RÉSULTAT M3 — fait`), cite la tête livrée, coche
 chaque case de « Fini » avec sa preuve, et écrit toujours « Pas vérifié ». Ce qu'un relecteur doit regarder en
-premier tient en une ligne de plus. Hors d'une table, les mêmes rubriques, sans l'identifiant.
+premier tient en une ligne de plus. Il va **aux relecteurs que la fiche nomme** — à l'orchestrateur s'il n'y en a
+pas —, et une nouvelle tête aussi, quel que soit le message auquel tu réponds : une adresse reprise de l'expéditeur
+laisse le relecteur sans rien à relire. Hors d'une table, les mêmes rubriques, sans l'identifiant.
 
 ## Réussite
 
