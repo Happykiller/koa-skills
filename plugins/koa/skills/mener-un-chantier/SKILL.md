@@ -192,15 +192,32 @@ Pour chaque mission de la vague : sa fiche `missions/M<n>.md`, **SMART** — un 
 et numérotés, atteignable par son seul exécutant, des « Contraintes », un « Prévu » — reporté en `estimate_min` au
 registre, faute de quoi ni l'avancement ni la couleur des durées ne se lisent —, commitée ; un message
 `MISSION M<n>` qui en donne l'adresse au SHA, envoyé **à l'exécutant et à ses relecteurs ensemble** — un exécutant dont la session n'est pas au niveau de la mission
-est une erreur de plan, pas un détail : corrige l'attribution avant l'envoi. La fiche dit à qui répondre : le `RÉSULTAT` aux relecteurs
-qu'elle nomme, **pas à toi** tant qu'il y en a un, et à toi `BLOCAGE` et `QUESTION`. Te mettre en copie te réveille pour
+est une erreur de plan, pas un détail : corrige l'attribution avant l'envoi. Le message porte aussi ses lignes `Pour :` et
+`Prévu :` (le format du livre `equipe/table`) : **KoA les lit**. Il signale au pilote une mission qui dépasse son « Prévu » de
+moitié sans nouvelle (`MISSION EN DÉPASSEMENT`), et dit à l'auteur d'un `RÉSULTAT` ou d'une `REVUE` qui manque celui qui
+l'attend. La fiche dit à qui répondre : le `RÉSULTAT` aux relecteurs
+qu'elle nomme, **pas à toi** tant qu'il y en a un, et à toi `BLOCAGE` et `QUESTION` ; la `REVUE` qui accepte à toi, celle qui
+refuse à l'exécutant. Rappelle-le dans chaque fiche : au chantier c30 du cluster A, une `REVUE` acceptée partie à
+l'exécutant a laissé une file arrêtée 1 h 50. Te mettre en copie te réveille pour
 un message sur lequel tu n'as rien à faire. Les missions d'une vague partent ensemble. Un secret se cite par son identifiant au coffre (`coffre_lister`), jamais par sa valeur.
 L'heure de départ est celle du message : ne la note pas.
+
+**Chaque fiche nomme ses gestes délégables** (rubrique `Gestes délégables`) : ce que l'exécutant confie à un sous-agent
+moins cher, et lequel — un rejeu compté (suite, porte, régénération à sec, assembleur à sec) à `koa:rejoueur`, une
+transformation entièrement spécifiée à `koa:executant`, trois lectures ou plus pour une même question à
+`koa:explorateur`. Sans elle, l'agent fait tout lui-même, à son niveau : au chantier c30, six rôles sur sept n'avaient
+délégué aucun geste avant qu'une consigne nomme les gestes délégables. « Aucun » se dit, il ne s'omet pas.
+
+**Une fiche s'écrit sans que le shell l'interprète** : l'outil d'écriture de fichier, ou un heredoc protégé
+(`<<'EOF'`), puis une substitution explicite. Un `<<EOF` nu exécute, au moment de l'écrire, les commandes que la fiche
+cite entre accents graves.
 
 ## 6. Superviser et clore les missions
 
 `cantina_attendre`, sans adresse : il rend le courrier. Une mission qui dépasse son « Prévu » de moitié sans nouvelle
-est une dérive : fais le point avec l'exécutant — recadrer, découper ou replanifier. Le `RÉSULTAT` va aux relecteurs de la
+est une dérive : fais le point avec l'exécutant — recadrer, découper ou replanifier. KoA te la signale
+(`MISSION EN DÉPASSEMENT`) quand le message de la fiche porte son « Prévu » ; à chaque réveil, relis quand même les missions
+en cours face à leur « Prévu » : un dépassement révèle souvent une réponse partie ailleurs. Le `RÉSULTAT` va aux relecteurs de la
 fiche, et c'est la `REVUE` qui te réveille et qui prouve ; une fiche sans relecteur te l'adresse, et **son `RÉSULTAT` la
 clôt au suivi** : contrôle-le, et ne consigne de `REVUE` que pour la refuser (`REVUE M<n> — REFUSÉ, …`), qui la remet en
 reprise. Une mission dont le travail passe dans une autre ne reste pas au plan : marque-la au registre
@@ -356,8 +373,10 @@ Puis :
    reprendre **dans ce chantier, sur ce poste**.
 4. **Laisse les dépôts sans orphelin** : chaque branche du chantier a une décision — fusionnée, abandonnée avec sa
    raison, ou reportée au « Suivi » (`git branch -r --no-merged origin/develop` les donne) ; fusionnée ou abandonnée,
-   elle est supprimée, son SHA dit dans ton `COMPTE RENDU` ; une trace à garder devient une étiquette
-   `archive/<branche>`. Une branche laissée sans décision se lit, au chantier suivant, comme un travail en cours.
+   elle est supprimée **avec bail sur le SHA fusionné ou lu** —
+   `git push --force-with-lease=<branche>:<SHA> origin --delete <branche>` —, son SHA dit dans ton `COMPTE RENDU`. Un
+   bail refusé dit qu'une nouvelle tête est arrivée : lis-la d'abord. Au chantier c30, un `--delete` nu a emporté un
+   correctif poussé dans la même minute. Une trace à garder devient une étiquette `archive/<branche>`. Une branche laissée sans décision se lit, au chantier suivant, comme un travail en cours.
 5. **Clos en dernier** (`/koa:clore`), même si tu as écrit ta capitalisation à la main : ton travail ne s'arrête pas au
    `COMPTE RENDU`. Tu capitalises ce que le chantier t'a appris, à toi. Ta `REPRISE` tient en un
    écran — l'état courant ; l'historique est au QG —, et ton `COMPTE RENDU` dit à l'humain que le chantier suivant

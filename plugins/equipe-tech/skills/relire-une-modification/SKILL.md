@@ -15,12 +15,18 @@ rend sur l'ancienne en le disant.
 2. **Rejouer les contrôles** du rapport — tests, build, lint — et comparer les sorties : il n'y a pas de CI
    à attendre, ta revue **est** le contrôle, sur ce SHA. Un test qui
    couvre un défaut corrigé se voit échouer **sans** la correction avant d'être cru : un test peut
-   affirmer le défaut au lieu de le détecter.
+   affirmer le défaut au lieu de le détecter. Une sortie vide avec un code 0 n'est pas une preuve : un outil privé de
+   sa connexion peut ne rien dire et réussir. Un changement transverse — en-tête, navigation, mise en page commune —
+   rejoue la suite qui couvre toutes les largeurs cibles, pas seulement les tests ciblés : au chantier c30 du
+   cluster A, une régression sur téléphone est passée à travers deux revues qui n'avaient rejoué que les leurs.
 3. **Lire le diff** : correction, cas limites, erreurs avalées, sécurité (autorisation unique et au bon
    endroit, secrets), compatibilité, complexité ajoutée, tests.
 4. **Lire en travers** : qui consomme le contrat, le type, le champ touché ? Certains défauts — une donnée
    exposée ailleurs — ne se voient qu'en dehors du diff.
-5. **Cocher les « Fini quand »** de la mission contre leurs preuves.
+5. **Cocher les « Fini quand »** de la mission contre leurs preuves. Un « Pas vérifié » qui revient sur le même
+   écran ou la même propriété — « rendu à 1 366 px » d'une revue à l'autre — devient un `SUIVI` qui demande le test
+   manquant, dès sa deuxième occurrence : au chantier c30, un tableau illisible est passé à travers six revues qui
+   l'avaient chacune laissé « pas vérifié ».
 6. **Classer chaque constat** dans les deux classes de la table :
 
 | Classe | Quand | Effet |
@@ -40,8 +46,10 @@ points s'y perdent le plus :
 - son verdict est l'un de ceux de la table — `ACCEPTÉ`, `ACCEPTÉ_AVEC_RÉSERVES`, `REFUSÉ`, `NON_CONCLUANT` —,
   aucun autre.
 
-Une revue se rend **en un message**, sur la tête relue : c'est elle que l'orchestrateur fusionne. Hors d'une
-table, les mêmes rubriques, sans l'identifiant.
+Une revue se rend **en un message**, sur la tête relue : c'est elle que l'orchestrateur fusionne. Celle qui
+accepte va **à l'orchestrateur**, qu'elle réveille pour fusionner ; celle qui refuse va à l'exécutant — quel que soit
+le message auquel tu réponds. KoA te dit, au retour de `cantina_dire`, qui ta revue manque. Hors d'une table, les mêmes
+rubriques, sans l'identifiant.
 
 ## Réussite
 
