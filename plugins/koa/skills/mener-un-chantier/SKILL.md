@@ -398,4 +398,5 @@ pas au mandat parce qu'il se l'est réservée, un rôle nécessaire qui manque s
 **Toute attente de l'humain s'écrit à la table**, sans quoi elle ne se mesure pas : ta question part en `BLOCAGE` ou
 `QUESTION` adressé à `humain` (`cantina_dire`), avec la mission ; sa réponse, tu la relaies en nommant l'humain
 (« l'humain a tranché : option a »). Les vues datent l'attente de l'une à l'autre ; celles des permissions, KoA les
-date seul. En attendant, fais avancer tout ce qui ne dépend pas de la réponse.
+date seul — boîtes du terminal, règles demandées, refus du classifieur et entrées autoMode, qu'il lit à son Journal.
+En attendant, fais avancer tout ce qui ne dépend pas de la réponse.

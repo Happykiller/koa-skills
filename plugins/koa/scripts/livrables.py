@@ -327,6 +327,49 @@ def attentes_humain(faits):
     return sorted(attentes, key=lambda a: (a["debut"], a["qui"]))
 
 
+# Les demandes que la table ne voit pas (issue #28 de KoA) : au chantier c30, le REX disait « 0 permission » pour quatre
+# demandes traitées par l'humain — des règles demandées, un refus du classifieur accordé sept heures plus tard, une entrée
+# autoMode. Elles passent par les notifications de KoA, qui les lit au Journal et les joint aux faits.
+# La nature d'une boîte du terminal, telle que KoA l'écrit (AttentesPermission.Natures.Terminal) : la table en dit déjà
+# certaines (« @x attend une permission »), et une attente ne se compte qu'une fois.
+BOITE_DU_TERMINAL = "boîte du terminal"
+
+
+def lire_permissions(permissions):
+    """Les demandes de permission jointes par KoA, datées à la minute ; `None` quand il n'en a joint aucune liste : le REX
+    le dit, plutôt que de compter zéro."""
+    if permissions is None:
+        return None
+    if not isinstance(permissions, list) or any(not isinstance(p, dict) for p in permissions):
+        raise ValueError("les demandes de permission doivent être la liste qu'exporte KoA")
+    lues = []
+    for p in permissions:
+        try:
+            debut = minute(p["Debut"])
+            fin = minute(p["Fin"]) if p.get("Fin") else None
+        except (KeyError, ValueError) as erreur:
+            raise ValueError("demande de permission : date illisible") from erreur
+        lues.append({"qui": p.get("Qui") or "?", "nature": p.get("Nature") or "permission", "debut": debut, "fin": fin})
+    return lues
+
+
+def joindre_permissions(attentes, permissions, borne):
+    """Les demandes du Journal rejoignent les attentes de la table, cause « permission », source « Journal ». Une boîte du
+    terminal que la table a déjà dite pour le même agent, aux mêmes minutes, ne se compte pas deux fois."""
+    if not permissions:
+        return attentes
+    jointes = list(attentes)
+    for p in permissions:
+        fin = p["fin"] or borne or p["debut"]
+        if p["nature"] == BOITE_DU_TERMINAL and any(
+                a["qui"] == p["qui"] and a["cause"] == "permission" and a.get("source") is None
+                and a["debut"] <= fin and p["debut"] <= (a["fin"] or borne or a["debut"]) for a in jointes):
+            continue
+        jointes.append({"qui": p["qui"], "cause": "permission", "mission": None, "debut": p["debut"], "fin": p["fin"],
+                        "n": None, "source": "Journal : " + p["nature"]})
+    return sorted(jointes, key=lambda a: (a["debut"], a["qui"]))
+
+
 def temps_d_attente(attentes, borne):
     """Les minutes où au moins un agent attendait l'humain : deux attentes qui se recouvrent ne comptent qu'une fois."""
     total, courant = 0, None
@@ -345,15 +388,19 @@ def temps_d_attente(attentes, borne):
 def ligne_attente(a, borne):
     fin = heure(a["fin"]) if a["fin"] else "en cours"
     return [a["qui"], a["mission"] or "—", a["cause"], heure(a["debut"]), fin, duree(a["debut"], a["fin"] or borne),
-            f"n°{a['n']}"]
+            a.get("source") or f"n°{a['n']}"]
 
 
-def section_attentes(attentes, borne, journal):
+def section_attentes(attentes, borne, journal, permissions=True):
     if not journal:
         return "Pas mesuré : la génération n'a pas reçu le journal de la Cantina.\n"
+    # Sans la liste du Journal, seules les permissions que la table a dites comptent : un zéro ne se lirait pas comme tel.
+    sans_journal = ("" if permissions is not None else
+                    "\nLes demandes de permission du Journal de KoA n'ont pas été reçues : seules comptent celles que la table a "
+                    "dites. Un KoA plus récent les joint.\n")
     if not attentes:
-        return "Aucune : personne n'a attendu l'humain.\n"
-    return (tableau(["Qui", "Mission", "Cause", "Début", "Fin", "Durée", "Source"], [ligne_attente(a, borne) for a in attentes]) +
+        return "Aucune : personne n'a attendu l'humain.\n" + sans_journal
+    return (sans_journal.strip() + "\n\n" if sans_journal else "") + (tableau(["Qui", "Mission", "Cause", "Début", "Fin", "Durée", "Source"], [ligne_attente(a, borne) for a in attentes]) +
             "\nUne permission se pose au tour de table, éprouvée à blanc ; une décision prévisible se met au mandat. "
             "Après le lancement, un obstacle se résout, et seul l'impossible va à la file de l'humain. Chaque attente "
             "après le lancement appelle une observation au REX.\n")
@@ -511,7 +558,55 @@ def section_couts(missions, couts):
             "« Visé » : le modèle et l'effort que le plan choisissait ; « écart » quand la mission a tourné à un autre niveau.\n")
     if couts.get("NonMesures"):
         note += f"\nTranscript non lu, ces chiffres sont donc des minimums : {clean(couts['NonMesures'])}.\n"
-    return tableau(["Mission", "Modèle", "Effort", "Tours", "Lus en cache", "Créés en cache", "Sortie", "Visé"], lignes) + note
+    return (tableau(["Mission", "Modèle", "Effort", "Tours", "Lus en cache", "Créés en cache", "Sortie", "Visé"], lignes) + note
+            + section_couts_par_agent(couts) + section_couts_par_modele(ids, couts))
+
+
+def relu_par_tour(part):
+    """Le contexte relu à chaque tour, en moyenne : ce qui fait le coût d'un agent qui tourne longtemps (issue #30 de KoA)."""
+    return jetons(part.get("CacheLu", 0) / part["Tours"]) if part.get("Tours") else "—"
+
+
+def section_couts_par_agent(couts):
+    """Ce que chaque agent a coûté, et sa part hors mission : la coordination de l'orchestrateur, le tour de table et les
+    clôtures ne se distinguaient pas dans le « hors mission » (issue #30 de KoA). Absent d'un KoA qui ne le mesure pas."""
+    agents = couts.get("Agents")
+    if not isinstance(agents, dict) or not agents:
+        return ""
+    total = (couts.get("Total") or {}).get("Tours") or 0
+    lignes = []
+    for nom in sorted(agents):
+        a = agents[nom] or {}
+        t, h = a.get("Total") or {}, a.get("HorsMission") or {}
+        part = f"{round(100 * t.get('Tours', 0) / total)} %" if total else "—"
+        lignes.append([nom, valeurs(t, "Modeles"), str(t.get("Tours", 0)), part, jetons(t.get("CacheLu", 0)), jetons(t.get("Sortie", 0)),
+                       relu_par_tour(t), str(h.get("Tours", 0))])
+    return ("\n### Par agent\n\n"
+            + tableau(["Agent", "Modèles", "Tours", "Part des tours", "Lus en cache", "Sortie", "Relu par tour", "Tours hors mission"], lignes)
+            + "\nSous-agents compris : leurs tours sont ceux de l'agent qui les a lancés, sur leur propre modèle.\n")
+
+
+def section_couts_par_modele(ids, couts):
+    """La part de chaque modèle dans une mission : `Modèle` disait « haiku, opus » sans dire combien chacun, et ce que la
+    délégation à des sous-agents fait gagner ne se mesurait pas (issue #30 de KoA). Seules les portées à plusieurs modèles,
+    et le total : une mission à un seul modèle est déjà dite plus haut."""
+    par_mission = couts["Missions"]
+    portees = [(i, par_mission[i]) for i in ids if i in par_mission]
+    portees += [("hors mission", couts.get("HorsMission") or {}), ("total", couts.get("Total") or {})]
+    lignes = []
+    for libelle, cout in portees:
+        modeles = cout.get("ParModele")
+        if not isinstance(modeles, dict) or not modeles or (len(modeles) < 2 and libelle != "total"):
+            continue
+        for modele in sorted(modeles):
+            p = modeles[modele] or {}
+            part = f"{round(100 * p.get('Tours', 0) / cout['Tours'])} %" if cout.get("Tours") else "—"
+            lignes.append([libelle, modele, str(p.get("Tours", 0)), part, jetons(p.get("CacheLu", 0)), jetons(p.get("CacheCree", 0)),
+                           jetons(p.get("Sortie", 0)), relu_par_tour(p)])
+    if not lignes:
+        return ""
+    return ("\n### Par modèle\n\n"
+            + tableau(["Portée", "Modèle", "Tours", "Part des tours", "Lus en cache", "Créés en cache", "Sortie", "Relu par tour"], lignes))
 
 
 def lignes_cout_total(couts):
@@ -542,12 +637,12 @@ def ligne_niveaux(missions, couts):
              f"{len(visees)} / {len(ecarts)}" + (f" ({', '.join(ecarts)})" if ecarts else "")]]
 
 
-def lignes_attente(faits, depart=None):
+def lignes_attente(faits, depart=None, permissions=None):
     """La part du chantier passée à attendre l'humain, du premier départ au dernier fait — la base de la page de suivi."""
     if not faits:
         return [["Attente de l'humain", "aucun fait"]]
-    attentes = attentes_humain(faits)
     debut, borne = depart or min(f["quand"] for f in faits), max(f["quand"] for f in faits)
+    attentes = joindre_permissions(attentes_humain(faits), permissions, borne)
     attendu, etendue = temps_d_attente(attentes, borne), minutes_entre(debut, borne)
     part = f" ({round(100 * attendu / etendue)} % des {duree_minutes(etendue)} depuis le premier départ)" if etendue else ""
     permissions = sum(1 for a in attentes if a["cause"] == "permission")
@@ -563,7 +658,7 @@ def lignes_attente(faits, depart=None):
     return lignes
 
 
-def mesures(missions, suivi, faits, couts=None):
+def mesures(missions, suivi, faits, couts=None, permissions=None):
     """Ce qui se compare d'un chantier à l'autre ; sans journal, rien n'est mesuré, et c'est dit."""
     if faits is None:
         return "Pas mesuré : la génération n'a pas reçu le journal de la Cantina.\n"
@@ -577,7 +672,7 @@ def mesures(missions, suivi, faits, couts=None):
         ["Blocages remontés", str(sum(len(s["blocages"]) for s in suivi.values()))],
         ["Jalons d'intégration / ayant trouvé un défaut", f"{len(jalons)} / {defauts}"],
         ["Du premier départ à la dernière acceptation", duree(min(debuts), max(fins)) if debuts and fins else PAS_MESURE],
-        *lignes_attente(faits, min(debuts) if debuts else None),
+        *lignes_attente(faits, min(debuts) if debuts else None, permissions),
         *lignes_cout_total(couts),
         *ligne_niveaux(missions, couts),
     ]
@@ -596,15 +691,16 @@ def section_illisibles(suivi):
             + tableau(["Mission", "Message", "Par"], lignes))
 
 
-def render(data, evenements=None, couts=None):
+def render(data, evenements=None, couts=None, permissions=None):
     data = lire_registre(data)
     faits = lire_evenements(evenements) if evenements is not None else None
     couts = lire_couts(couts)
+    permissions = lire_permissions(permissions)
     missions = data["missions"]
     suivi = suivre(missions, faits or [])
     borne = max((f["quand"] for f in faits), default=None) if faits else None
     journal = faits is not None
-    attentes = attentes_humain(faits) if faits else []
+    attentes = joindre_permissions(attentes_humain(faits), permissions, borne) if faits else []
     nom = clean(data["name"])
 
     def ligne_plan(m):
@@ -656,7 +752,7 @@ def render(data, evenements=None, couts=None):
                                          [[r.get("risk"), r.get("signal"), r.get("status")] for r in data["risks"]]) +
             "\n## Blocages remontés\n\n" + (tableau(["Mission", "Par", "Quand", "Message", "Source"], blocages)
                                              if journal else "Pas mesuré.\n") +
-            "\n## Attentes de l'humain\n\n" + section_attentes(attentes, borne, journal) +
+            "\n## Attentes de l'humain\n\n" + section_attentes(attentes, borne, journal, permissions) +
             "\n## File de l'humain\n\n" + file_humain +
             "\n## Décisions\n\n" + tableau(["Décision", "Motif"], [[d.get("decision"), d.get("reason")] for d in data["decisions"]]) +
             "\n## Suivi\n\n" + ("".join(f"- {clean(x)}\n" for x in data["follow_up"]) or "Aucun.\n"))
@@ -675,7 +771,7 @@ def render(data, evenements=None, couts=None):
              section_illisibles(suivi) +
              "\n## Pas vérifié\n\n" + tableau(["Mission", "Pas vérifié"], [[m["id"], m.get("unverified")] for m in missions]) +
              "\n## File de l'humain\n\n" + file_humain +
-             "\n## Mesures\n\n" + mesures(missions, suivi, faits, couts))
+             "\n## Mesures\n\n" + mesures(missions, suivi, faits, couts, permissions))
 
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
     doublons = [o for o in data["observations"] if o.get("duplicate_of")]
@@ -684,8 +780,8 @@ def render(data, evenements=None, couts=None):
                                            [[o.get("id"), o.get("fact"), o.get("evidence"), o.get("cause"), o.get("cost"),
                                              o.get("scope"), o.get("action")] for o in retenues]) +
            "\n## Doublons écartés\n\n" + tableau(["Id", "Doublon de"], [[o.get("id"), o["duplicate_of"]] for o in doublons]) +
-           "\n## Attentes de l'humain\n\n" + section_attentes(attentes, borne, journal) +
-           "\n## Mesures du chantier\n\n" + mesures(missions, suivi, faits, couts))
+           "\n## Attentes de l'humain\n\n" + section_attentes(attentes, borne, journal, permissions) +
+           "\n## Mesures du chantier\n\n" + mesures(missions, suivi, faits, couts, permissions))
 
     # La note de livraison se lit sans savoir ce qu'est un SHA : seule la déclaration « delivered », posée après la
     # livraison effective, fait passer une capacité dans « disponible ».
@@ -1414,12 +1510,15 @@ def main(argv=None):
     p.add_argument("--output", required=True, type=Path, help="le dossier des vues et de la page de suivi")
     p.add_argument("--evenements", type=Path, help="les faits de la Cantina exportés par KoA (chantier_actualiser)")
     p.add_argument("--couts", type=Path, help="le coût par mission relevé par KoA dans les transcripts (chantier_actualiser)")
+    p.add_argument("--permissions", type=Path,
+                   help="les demandes de permission que KoA a lues à son Journal pendant le chantier (chantier_actualiser)")
     a = p.parse_args(argv)
     try:
         data = json.loads(a.registry.read_text(encoding="utf-8"))
         evenements = json.loads(a.evenements.read_text(encoding="utf-8")) if a.evenements else None
         couts = json.loads(a.couts.read_text(encoding="utf-8")) if a.couts else None
-        documents = render(data, evenements, couts)
+        permissions = json.loads(a.permissions.read_text(encoding="utf-8")) if a.permissions else None
+        documents = render(data, evenements, couts, permissions)
         a.output.mkdir(parents=True, exist_ok=True)
         for nom, contenu in documents.items():
             with (a.output / nom).open("w", encoding="utf-8", newline="\n") as fichier:
