@@ -651,3 +651,106 @@ class NiveauVise(unittest.TestCase):
         rendu = render(self.registre, JOURNAL, COUTS)
         self.assertIn("| Missions au niveau visé | aucun niveau visé au plan |", rendu["bilan.md"])
         self.assertIn("<th>Visé</th>", rendu["suivi.html"])
+
+
+# Le format exact que sérialise KoA (DocumentsChantier.PermissionChantier), heure locale avec son décalage.
+PERMISSIONS = [
+    {"Qui": "cluster-a-qa", "Nature": "règles demandées", "Titre": "Bash(npm test:*)",
+     "Debut": "2026-11-01T10:10:05+01:00", "Fin": "2026-11-01T10:20:41+01:00", "Issue": "accordé par toi dans cluster-a-qa"},
+    # La boîte que la table a déjà dite (n°23) : même agent, mêmes minutes, une seule attente.
+    {"Qui": "cluster-a-tech", "Nature": "boîte du terminal", "Titre": "Claude needs your permission",
+     "Debut": "2026-11-01T11:59:30+01:00", "Fin": "2026-11-01T13:59:10+01:00", "Issue": "réponse donnée dans le terminal"},
+    # Le refus du classifieur accordé sept heures plus tard, au chantier c30.
+    {"Qui": "cluster-a-devops", "Nature": "refus du classifieur", "Titre": "git push origin main",
+     "Debut": "2026-11-01T11:28:00+01:00", "Fin": None, "Issue": None},
+]
+
+
+class PermissionsDuJournal(unittest.TestCase):
+    """Issue #28 de KoA : « 0 permission » au REX pour quatre demandes que l'humain avait traitées."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+
+    def test_les_demandes_du_journal_rejoignent_les_attentes(self):
+        rex = render(self.registre, ATTENTES, COUTS, PERMISSIONS)["rex.md"]
+        self.assertIn("| cluster-a-qa | — | permission | 01/11 10:10 | 01/11 10:20 | 0 h 10 | Journal : règles demandées |", rex)
+        self.assertIn("| cluster-a-devops | — | permission | 01/11 11:28 | en cours | 3 h 02 | Journal : refus du classifieur |", rex)
+        self.assertNotIn("Journal : boîte du terminal", rex)
+        self.assertIn("| Attentes de l'humain : permissions / décisions | 4 / 1 |", rex)
+        self.assertNotIn("n'ont pas été reçues", rex)
+
+    def test_une_boite_que_la_table_n_a_pas_dite_compte(self):
+        seule = [dict(PERMISSIONS[1], Qui="cluster-a-qa")]
+        self.assertIn("| cluster-a-qa | — | permission | 01/11 11:59 | 01/11 13:59 | 2 h 00 | Journal : boîte du terminal |",
+                      render(self.registre, ATTENTES, COUTS, seule)["rex.md"])
+
+    def test_sans_la_liste_du_journal_le_rex_le_dit(self):
+        rex = render(self.registre, ATTENTES, COUTS)["rex.md"]
+        self.assertIn("Les demandes de permission du Journal de KoA n'ont pas été reçues", rex)
+        self.assertIn("| Attentes de l'humain : permissions / décisions | 2 / 1 |", rex)
+        vide = render(self.registre, ATTENTES, COUTS, [])["rex.md"]
+        self.assertNotIn("n'ont pas été reçues", vide)
+
+    def test_une_date_illisible_se_refuse(self):
+        with self.assertRaises(ValueError):
+            render(self.registre, ATTENTES, COUTS, [{"Qui": "x", "Debut": "hier"}])
+        with self.assertRaises(ValueError):
+            render(self.registre, ATTENTES, COUTS, {"Qui": "x"})
+
+    def test_la_ligne_de_commande_lit_les_permissions(self):
+        with tempfile.TemporaryDirectory() as d:
+            chemins = {}
+            for nom, contenu in (("chantier.json", self.registre), ("evenements.json", ATTENTES), ("permissions.json", PERMISSIONS)):
+                chemins[nom] = Path(d) / nom
+                chemins[nom].write_text(json.dumps(contenu, ensure_ascii=False), encoding="utf-8")
+            sortie = Path(d) / "genere"
+            r = subprocess.run([sys.executable, str(SCRIPT), str(chemins["chantier.json"]), "--output", str(sortie),
+                                "--evenements", str(chemins["evenements.json"]), "--permissions", str(chemins["permissions.json"])],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            self.assertIn("Journal : règles demandées", (sortie / "rex.md").read_text(encoding="utf-8"))
+
+
+class CoutsVentiles(unittest.TestCase):
+    """Issue #30 de KoA : la part de l'orchestrateur dans le hors mission, et ce que les sous-agents font gagner."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+        self.couts = copy.deepcopy(COUTS)
+        self.couts["Missions"]["M1"]["ParModele"] = {
+            "claude-haiku-5-5": {"Tours": 10, "Entree": 20, "CacheLu": 400_000, "CacheCree": 2_500, "Sortie": 1_200},
+            "claude-sonnet-5-5": {"Tours": 5, "Entree": 10, "CacheLu": 830_000, "CacheCree": 10_000, "Sortie": 5_000},
+        }
+        self.couts["Missions"]["L1"]["ParModele"] = {
+            "claude-haiku-5-5": {"Tours": 5, "Entree": 10, "CacheLu": 170_000, "CacheCree": 7_500, "Sortie": 3_800}}
+        self.couts["Total"]["ParModele"] = {
+            "claude-haiku-5-5": {"Tours": 15, "Entree": 30, "CacheLu": 570_000, "CacheCree": 10_000, "Sortie": 5_000},
+            "claude-sonnet-5-5": {"Tours": 45, "Entree": 90, "CacheLu": 5_830_000, "CacheCree": 100_000, "Sortie": 35_000},
+        }
+        hors = {"Tours": 30, "Entree": 60, "CacheLu": 4_500_000, "CacheCree": 80_000, "Sortie": 25_000,
+                "Modeles": ["claude-sonnet-5-5"], "Efforts": ["medium"]}
+        self.couts["Agents"] = {
+            "orchestrateur": {"Total": dict(hors, Tours=36, CacheLu=5_400_000), "HorsMission": hors},
+            "cluster-a-tech": {"Total": {"Tours": 24, "CacheLu": 1_000_000, "Sortie": 15_000, "Modeles": ["claude-haiku-5-5", "claude-sonnet-5-5"]},
+                               "HorsMission": {"Tours": 10}},
+        }
+
+    def test_chaque_agent_a_sa_part_et_son_contexte_relu_par_tour(self):
+        plan = render(self.registre, JOURNAL, self.couts)["plan.md"]
+        self.assertIn("### Par agent", plan)
+        self.assertIn("| orchestrateur | claude-sonnet-5-5 | 36 | 60 % | 5,40 M | 25,0 k | 150,0 k | 30 |", plan)
+        self.assertIn("| cluster-a-tech | claude-haiku-5-5, claude-sonnet-5-5 | 24 | 40 % | 1,00 M | 15,0 k | 41,7 k | 10 |", plan)
+
+    def test_une_mission_a_plusieurs_modeles_dit_la_part_de_chacun(self):
+        plan = render(self.registre, JOURNAL, self.couts)["plan.md"]
+        self.assertIn("### Par modèle", plan)
+        self.assertIn("| M1 | claude-haiku-5-5 | 10 | 67 % | 400,0 k | 2,5 k | 1,2 k | 40,0 k |", plan)
+        self.assertIn("| M1 | claude-sonnet-5-5 | 5 | 33 % | 830,0 k | 10,0 k | 5,0 k | 166,0 k |", plan)
+        self.assertIn("| total | claude-haiku-5-5 | 15 | 25 % |", plan)
+        self.assertNotIn("| L1 | claude-haiku-5-5 | 5 |", plan)
+
+    def test_des_couts_d_avant_la_ventilation_ne_l_inventent_pas(self):
+        plan = render(self.registre, JOURNAL, COUTS)["plan.md"]
+        self.assertNotIn("### Par agent", plan)
+        self.assertNotIn("### Par modèle", plan)
