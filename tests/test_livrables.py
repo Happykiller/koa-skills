@@ -1,5 +1,6 @@
 """Les quatre vues : ce que le journal dit s'y lit sans recopie, et rien de ce qu'il ne dit pas ne s'y invente."""
 import copy
+import html
 import json
 import subprocess
 import sys
@@ -298,10 +299,11 @@ class GanttQuiDitVrai(unittest.TestCase):
         registre["closed"] = True
         registre["missions"].append({"id": "M9", "wave": 3, "owner": "@cluster-a-tech", "estimate_min": 30, "result": "absorbée"})
         page = render(registre, JOURNAL)["suivi.html"]
-        gantt = page[page.index("gantt"):page.index("</pre>")]
-        self.assertNotIn("crit, active, I1", gantt)        # I1, partie sans être acceptée : ni rouge ni en cours
-        self.assertIn("I1, 2026-11-01T10:55", gantt)
-        self.assertNotIn("M9", gantt)                       # jamais partie : hors du plan
+        gantt = page[page.index('<div class="gantt"'):page.index("<h2>Missions</h2>")]
+        # I1, partie sans être acceptée : ni rouge ni en cours
+        self.assertIn('data-id="I1" data-etat="off" data-debut="2026-11-01T10:55"', gantt)
+        self.assertNotIn('data-id="M9"', gantt)             # jamais partie : hors du plan
+        self.assertNotIn("g-borne", gantt)                  # clos : plus de « dernier fait » à suivre
         self.assertIn("Non lancée", page)
         self.assertIn("Non conclue", page)
         self.assertIn("<span>Non conclues</span>", page)
@@ -359,7 +361,45 @@ class AttentesDeLHumain(unittest.TestCase):
     def test_les_attentes_se_voient_en_rouge_au_gantt(self):
         self.assertIn("    section Attente de l'humain", self.vues["plan.md"])
         self.assertIn("    cluster-a-tech permission :crit, H2, 2026-11-01T11:59, 2026-11-01T13:59", self.vues["plan.md"])
-        self.assertIn("cluster-a-tech permission :crit, H2, 2026-11-01T11:59, 2026-11-01T13:59", self.vues["suivi.html"])
+        self.assertIn('data-id="H2" data-etat="attente" data-debut="2026-11-01T11:59" data-fin="2026-11-01T13:59"',
+                      self.vues["suivi.html"])
+
+    def test_une_attente_d_un_chantier_precedent_n_etire_pas_le_gantt(self):
+        # Chantier c32 : deux permissions du 27/11 et une du 04/12, au journal de la table, étalaient sur dix jours un
+        # chantier de deux heures — chaque barre réduite à un trait, chaque libellé jeté par-dessus les sections.
+        ancienne = dit(-2, "COORDINATION", None, "koa", "orchestrateur",
+                       "@orchestrateur attend une permission depuis 60 s", "2026-10-20T09:01:00")
+        levee = dit(-1, "ATTENTE LEVÉE", None, "koa", "orchestrateur", "ATTENTE LEVÉE — @orchestrateur", "2026-10-20T09:05:00")
+        page = render(self.registre, [ancienne, levee] + ATTENTES, COUTS)["suivi.html"]
+        gantt = page[page.index('<div class="gantt"'):page.index("<h2>Missions</h2>")]
+        self.assertNotIn("20/10", gantt[:gantt.index('class="g-corps"')])   # l'axe ne remonte pas au 20/10
+        self.assertIn("<span style=\"left:0.00%\">01/11 10:00</span>", gantt)
+        ecartee = "1 attente de l&#x27;humain d&#x27;un chantier précédent écartée (dès le 20/10 09:00)"
+        self.assertIn(ecartee, gantt)
+        self.assertIn(ecartee, page[page.index("<h2>Attentes de l’humain</h2>"):])   # dite, pas tue
+
+    def test_une_attente_d_un_chantier_precedent_ne_compte_pas(self):
+        # Chantier c32 : « 39 min, 78 % du chantier », dont 16 min venues du 27/11 et du 04/12.
+        ancienne = dit(-2, "COORDINATION", None, "koa", "orchestrateur",
+                       "@orchestrateur attend une permission depuis 60 s", "2026-10-20T09:01:00")
+        levee = dit(-1, "ATTENTE LEVÉE", None, "koa", "orchestrateur", "ATTENTE LEVÉE — @orchestrateur", "2026-10-20T09:05:00")
+        vues = render(self.registre, [ancienne, levee] + ATTENTES, COUTS)
+        for vue in ("rex.md", "bilan.md"):
+            self.assertIn("| 3 h 09 (71 % des 4 h 25 depuis le premier départ) |", vues[vue])
+            self.assertIn("| Attentes de l'humain : permissions / décisions | 2 / 1 |", vues[vue])
+        self.assertNotIn("| orchestrateur | — | permission | 20/10 09:00", vues["rex.md"])
+        self.assertIn("1 attente de l'humain d'un chantier précédent écartée (dès le 20/10 09:00)", vues["rex.md"])
+        self.assertIn("<b style=\"font-size:20px\">3 h 09</b><small>71 % du chantier</small>", vues["suivi.html"])
+
+    def test_le_cadrage_compte_et_allonge_le_chantier(self):
+        # Une décision posée une heure avant le premier départ (10:05) est du chantier : elle compte, et la durée qu'on
+        # lui oppose part d'elle — sans quoi la part pourrait dépasser 100 %.
+        cadrage = dit(-1, "QUESTION", None, "orchestrateur", "humain", "QUESTION — on valide le plan ?", "2026-11-01T09:05:00")
+        reponse = dit(0, "RÉPONSE", None, "humain", "orchestrateur", "oui", "2026-11-01T09:35:00")
+        rex = render(self.registre, [cadrage, reponse] + ATTENTES, COUTS)["rex.md"]
+        self.assertIn("| 3 h 39 (67 % des 5 h 25 depuis le cadrage) |", rex)
+        # Le cadrage, lui, ne compte pas « après le lancement » : l'humain y est là exprès.
+        self.assertIn("| Attente de l'humain après le lancement (cible : 0) | 3 h 09 |", rex)
 
     def test_la_page_dit_en_tete_que_l_equipe_attend_l_humain(self):
         page = self.vues["suivi.html"]
@@ -410,10 +450,20 @@ class PageDeSuivi(unittest.TestCase):
         self.assertIn("Pas mesuré : la génération n'a pas reçu les coûts", sans)
 
     def test_le_gantt_montre_le_plan_entier(self):
-        self.assertIn("M3 le tableau de bord :M3, after I1, 50m", self.page)
-        self.assertIn("section la rencontre", self.page)
+        # M3 attend I1, en cours depuis 10:55 pour 20 min prévues : elle part à 11:15, pour 50 min.
+        self.assertIn('data-id="M3" data-etat="todo" data-debut="2026-11-01T11:15" data-fin="2026-11-01T12:05"', self.page)
+        self.assertIn('<div class="g-section">la rencontre</div>', self.page)
         self.assertIn("    M3 :M3, after I1, 50m", render(self.registre, JOURNAL)["plan.md"])
-        self.assertIn("M1 l&#x27;API d&#x27;authentification :done, M1, 2026-11-01T10:05, 2026-11-01T10:40", self.page)
+        self.assertIn('data-id="M1" data-etat="fait" data-debut="2026-11-01T10:05" data-fin="2026-11-01T10:40"', self.page)
+
+    def test_le_libelle_du_gantt_vit_dans_sa_colonne_entier(self):
+        # Mermaid posait un libellé trop long hors de sa barre, par-dessus les titres de section (chantier c32). Le libellé
+        # a sa colonne ; le navigateur le coupe à la largeur qu'il a, et le survol le rend entier : rien n'est tronqué ici.
+        long = "un résultat attendu bien plus long que la colonne du Gantt ne pourra jamais l'afficher d'un seul tenant"
+        self.registre["missions"][-1]["result"] = long
+        page = render(self.registre, JOURNAL, COUTS)["suivi.html"]
+        self.assertIn(f'<div class="g-nom" title="{html.escape(long)}"><b>M3</b> {html.escape(long)}</div>', page)
+        self.assertNotIn("mermaid", page)                   # plus de rendu à la merci d'un CDN, ni de libellé jeté
 
     def test_l_avancement_se_lit_en_tete(self):
         # 45 + 30 prévues faites, sur 45 + 30 + 20 + 50.
