@@ -7,6 +7,7 @@
   "suivi_url": "",
   "livraison_url": "",
   "audience": "les utilisateurs de l’application et leur administrateur",
+  "delivery": true,
   "closed": false,
   "readiness": [
     { "role": "@cluster-a-devops", "gesture": "déployer en recette", "touches": "environnement partagé",
@@ -14,8 +15,8 @@
     { "role": "@cluster-a-tech", "gesture": "lire le secret de la base de recette", "touches": "secret",
       "state": "éprouvé", "proof": "coffre_lister → base-recette présent" }
   ],
-  "waves": { "1": "le socle, en parallèle", "2": "la rencontre" },
-  "team": ["tech ×2 : @cluster-a-tech (sonnet, high), @cluster-a-tech-2 (sonnet, medium)", "devops : @cluster-a-devops (sonnet, medium)"],
+  "waves": { "1": "le socle, en parallèle", "2": "la rencontre", "3": "la note de livraison, après le constat en recette" },
+  "team": ["tech ×2 : @cluster-a-tech (sonnet, high), @cluster-a-tech-2 (sonnet, medium)", "devops : @cluster-a-devops (sonnet, medium)", "po : @cluster-a-po (sonnet, medium)", "qa : @cluster-a-qa (sonnet, medium)"],
   "features": [
     { "name": "socle", "branch": "feature/socle", "finalize": "TECH : suite complète ; QA : parcours de connexion" }
   ],
@@ -32,7 +33,13 @@
     { "id": "M4", "wave": 1, "feature": "socle", "owner": "@cluster-a-tech", "depends_on": [],
       "reviewers": ["@cluster-a-tech-2"], "criticality": "C1", "model": "sonnet", "effort": "medium", "estimate_min": 15, "result": "la route de déconnexion",
       "criteria": ["1. DELETE /session invalide le jeton"], "unverified": "",
-      "state": "abandonnée", "note": "absorbée par M1, qui livre la session entière" }
+      "state": "abandonnée", "note": "absorbée par M1, qui livre la session entière" },
+    { "id": "COM", "kind": "com", "wave": 3, "feature": "socle", "owner": "@cluster-a-po", "depends_on": ["I1"],
+      "reviewers": ["@cluster-a-qa"], "criticality": "C1", "model": "sonnet", "effort": "medium", "estimate_min": 40,
+      "result": "la note de livraison du métier, captures comprises",
+      "criteria": ["1. chaque capacité porte qui, le geste pas à pas et la règle ; delivery_note rempli",
+                   "2. une capture par écran du geste, prise en recette par la QA, ou sa raison (no_screenshot)",
+                   "3. genere/livraison.html relu, sans SHA ni jargon d'équipe"], "unverified": "" }
   ],
   "risks": [
     { "risk": "le format du jeton diverge entre M1 et M2", "signal": "I1 refusé", "status": "ouvert" }

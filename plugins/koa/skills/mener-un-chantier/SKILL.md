@@ -80,7 +80,8 @@ questions fixent le point d'arrivée :
 - **à qui s'adresse la note de livraison** : les équipes, pays ou rôles qui vont se servir de ce qui sera livré.
 
 Ne pose que les questions dont la demande ne donne pas déjà la réponse. Les réponses vont au registre
-(`result`, `done_when`, `out_of_scope`, `framing`, `audience`).
+(`result`, `done_when`, `out_of_scope`, `framing`, `audience`), et **`delivery`** : `true` si le chantier livre, `false`
+sinon. C'est lui qui fait réclamer la mission COM au plan (§ 4) ; absent, chaque actualisation le redemande.
 
 **Ta session porte encore un chantier clos ?** Demande d'abord à l'humain une session neuve (`/clear`) : ce contexte
 se relit à chaque appel du chantier qui commence, et il en a pesé plus de la moitié des jetons. Ta `REPRISE` et le QG
@@ -164,6 +165,23 @@ ciblée du projet qui prouve la rencontre, sur la tête de la feature où les de
 les deux sont closes, comme toute vague ; un `BLOQUANT` y ouvre une correction tout de suite, pas en finalisation.
 Pas de jalon sans risque d'incompatibilité nommé (`risks`), et un jalon ne remplace ni la suite complète ni la recette
 finales.
+
+**La mission COM, dès que le chantier livre** (`delivery: true`). La note de livraison du métier (§ 8) est une mission
+du plan, posée ici avec les autres, `"kind": "com"` — pas un ajout de fin de chantier : ajoutée après la mise en
+production, elle a coûté une heure de plus, et c'était la cinquième fois sur le même cluster.
+
+- **Le PO l'exécute**, pour le texte et le rendu : chaque capacité (`who`, `steps`, `rules`, `notes`) et `delivery_note`,
+  sur une branche du QG `livraison/<chantier>`. Il ne touche à rien d'autre du registre, pour que la fusion passe sans
+  conflit, et relit le rendu à sec avec la commande sans outil du début de cette skill (`genere/livraison.html`).
+- **La QA la relit et prend les captures**, sur l'environnement de recette, avec son compte de recette, sous
+  `docs/chantiers/<chantier>/captures/`. Une capture impossible se dit (`no_screenshot`).
+- **Elle part après le constat sur l'environnement de recette** (`depends_on` : la mission du constat ; sans
+  environnement de recette, la dernière finalisation). La note se prépare pendant que la livraison se fait.
+- Les capacités restent `finalized` dans sa branche : `delivered` ne se pose qu'au § 8, la livraison faite.
+
+Sans PO ou sans QA à la table, ouvre-les à l'inventaire (§ 2), ou dis au plan qui tient leur part. **`chantier_actualiser`
+rend des `signaux`** : un plan qui livre sans mission COM, une mission sans « Prévu ». Chacun se corrige au registre
+avant de présenter le plan.
 
 **Le plan validé est un contrat d'autonomie.** Présente à l'humain le plan (le lien de la page de suivi, `genere/plan.md`)
 et ce qui suit, en un message ; puis pose-lui **toutes** les décisions prévisibles et la validation du plan **en
@@ -298,28 +316,29 @@ au DevOps : la version de **chaque composant touché**, et d'eux seuls, sur `rel
 dans `develop`. Puis fusionne dans `master` la tête de `develop` que le SecOps a revue, par le même geste (`git merge
 --no-ff <SHA>`, `git push origin master`) ; DevOps pose l'étiquette. Déployer n'est fait que si l'ordre le dit.
 
-**Une fois la livraison faite** — et elle seule —, écris la note de livraison, **pour le métier** : le public du
-cadrage (`audience`), qui ne code pas et n'a pas suivi le chantier. Il doit y apprendre ce qui change dans son travail,
-les règles et process nouveaux, et comment s'y prendre, captures à l'appui. Passe les capacités livrées en `delivered`
-et donne à chacune :
+**La note de livraison est la mission COM du plan** (§ 4) : le PO l'écrit, la QA la relit et la capture, pendant que la
+livraison se fait. Elle s'écrit **pour le métier** : le public du cadrage (`audience`), qui ne code pas et n'a pas suivi
+le chantier. Il doit y apprendre ce qui change dans son travail, les règles et process nouveaux, et comment s'y prendre,
+captures à l'appui. La fiche de la mission COM donne à chaque capacité :
 
 - **qui est concerné** (`who`) et **le geste pas à pas** (`steps`), dit comme on l'explique à un collègue : où
   cliquer, ce qui s'affiche, ce qui se passe si on ne confirme pas ;
 - **la règle ou le process qui change** (`rules`), ses limites et ses prérequis ;
-- **une capture par écran du geste** (`screenshots`, chacune légendée), prise sur l'environnement livré avec le
-  compte de recette de la QA et rangée sous `docs/chantiers/<chantier>/captures/`. Une capture impossible se dit
-  (`no_screenshot`, avec sa raison) : jamais un trou ;
+- **une capture par écran du geste** (`screenshots`, chacune légendée), prise par la QA sur l'environnement de recette
+  où la livraison a été constatée, avec son compte de recette, et rangée sous `docs/chantiers/<chantier>/captures/`.
+  Une capture impossible se dit (`no_screenshot`, avec sa raison) : jamais un trou ;
 - au besoin, des encarts (`notes` : `info`, `astuce`, `attention`, `nouveau`).
 
-Puis remplis `delivery_note` : un titre qui dit le bénéfice, un sous-titre d'une phrase, la date, l'essentiel en
+Et elle demande `delivery_note` : un titre qui dit le bénéfice, un sous-titre d'une phrase, la date, l'essentiel en
 trois à cinq points (`highlights`), **ce qui a été vérifié, où et avec quels comptes, et ce qui ne l'a été que par les
 tests** (`verified`), les règles et process de l'application (`rules`), les questions qu'on posera (`faq`), la suite
 (`next`). **Ni SHA, ni identifiant de mission, ni nom de session, ni jargon d'équipe** : ce que le métier ne
 comprendrait pas n'y entre pas.
 
-Actualise : `genere/livraison.html` est la note. Publie-la en artefact **avec ses captures**, chacune à son chemin
-`captures/<nom>` (l'outil `Artifact`, paramètre `files`), et note son URL au registre (`livraison_url`) ; elle se
-republie à la même adresse. Comme la page de suivi, elle se publie telle quelle : une forme à changer se demande dans
+**Une fois la livraison faite** — et elle seule —, fusionne au QG la tête que la `REVUE` de la mission COM cite, passe
+les capacités livrées en `delivered`, et actualise : `genere/livraison.html` est la note. Publie-la en artefact **avec
+ses captures**, chacune à son chemin `captures/<nom>` (l'outil `Artifact`, paramètre `files`), et note son URL au
+registre (`livraison_url`) ; elle se republie à la même adresse. Comme la page de suivi, elle se publie telle quelle : une forme à changer se demande dans
 koa-skills. `genere/livraison.md` reste pour les agents.
 
 ## 9. Clore le chantier
