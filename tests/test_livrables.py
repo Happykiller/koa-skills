@@ -804,6 +804,11 @@ class PermissionsDuJournal(unittest.TestCase):
         self.assertIn("| cluster-a-qa | — | permission | 01/11 11:59 | 01/11 13:59 | 2 h 00 | Journal : boîte du terminal |",
                       render(self.registre, ATTENTES, COUTS, seule)["rex.md"])
 
+    def test_le_poste_de_l_accord_est_dit(self):
+        # Issue #35 de KoA : un accord ne vaut que pour les distros du poste où il a été tranché.
+        seule = [dict(PERMISSIONS[0], Poste="POSTE-A")]
+        self.assertIn("| 0 h 10 | Journal : règles demandées · poste POSTE-A |", render(self.registre, ATTENTES, COUTS, seule)["rex.md"])
+
     def test_sans_la_liste_du_journal_le_rex_le_dit(self):
         rex = render(self.registre, ATTENTES, COUTS)["rex.md"]
         self.assertIn("Les demandes de permission du Journal de KoA n'ont pas été reçues", rex)

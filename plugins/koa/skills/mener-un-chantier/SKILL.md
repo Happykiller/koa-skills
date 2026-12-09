@@ -132,6 +132,15 @@ toute l'équipe.
 **Relis les attentes des chantiers précédents** (`genere/rex.md`, « Attentes de l'humain ») : une permission déjà
 accordée dans un onglet et que la seed ne porte toujours pas reviendra.
 
+**La source des permissions est versionnée, le poste n'en est qu'une copie.** Claude Code ne lit `autoMode` que dans
+`~/.claude/settings.json` de chaque distro, jamais dans un dépôt : le bloc ne voyage pas avec git, il se pose **par
+poste**, et un chantier repris sur un autre poste part sans les accords du premier. Quand le projet versionne ses blocs
+(un fichier par rôle au QG), vérifie toute l'équipe au tour de table, sans ouvrir d'agent : `automode_lire`, un
+`distro=/chemin/de/la/source.json` par distro. Une distro en écart se remet d'un seul geste, `automode_poser` : l'humain
+confirme une fois pour toutes, KoA ajoute ce qui manque et ne retire rien. Une distro « pas lue » n'est pas à jour. Ce
+que le poste porte **en plus** de la source se classe : réécrit dans la source, ou ponctuel avec sa raison. Aucune
+ligne de la liste de départ ne demande à l'humain de taper un script dans chaque onglet.
+
 Range l'audit au registre (`readiness` : `role`, `gesture`, `touches`, `state` = `éprouvé` | `à poser` | `impossible`,
 `proof`). `genere/plan.md` en fait la **liste de départ**.
 
@@ -188,7 +197,7 @@ et ce qui suit, en un message ; puis pose-lui **toutes** les décisions prévisi
 dialogue**, à la suite, pour qu'il règle tout d'un coup avant de partir :
 
 - **la liste de départ** : chaque ligne « à poser » de l'audit, avec son rôle et le geste exact attendu de lui — le
-  bloc `autoMode` de telle distro, un secret à verser au coffre, une commande `!` à lancer dans tel onglet. **Une
+  bloc `autoMode` à confirmer (`automode_poser`), un secret à verser au coffre, une commande `!` à lancer dans tel onglet. **Une
   décision n'est pas une permission** : un ordre de livrer n'autorise pas le classifieur à laisser lire
   l'environnement livré. Il faut les deux, et la liste les sépare. Un accord écrit dans un onglet ne vaut que pour
   cette session : préfère ce que la seed portera encore au chantier suivant ;
@@ -299,6 +308,11 @@ reste continue. Les permissions se posent largement au tour de table, pour que c
 Un agent figé sur une boîte de permission ne peut rien faire d'autre : quand KoA le dit à la table, donne son
 travail indépendant à un autre s'il le peut, et range la cause pour le REX.
 
+**Un accord du chantier rejoint sa source le jour même.** Boîte d'onglet, `permission_demander`, `automode_demander` :
+ce que l'humain accorde n'est écrit que dans les distros de ce poste (le Journal de KoA note lequel). Réécris-le en
+famille dans la source versionnée du rôle — ou fais-le réécrire par lui — avant la fin de la journée : sinon le même
+refus reviendra sur le poste suivant.
+
 ## 7. Finaliser une feature
 
 Mets la feature à jour de `develop`, fige une tête, et envoie-la en **un message** à ceux qui la finalisent : TECH
@@ -372,8 +386,9 @@ les recopier, et dit dans cet ordre :
 - **la file de l'humain** : ce qui s'est révélé impossible, avec la commande exacte pour le faire ;
 - **les sessions closes** et ce que chacune a capitalisé ;
 - **ce qui s'industrialise** : les outils, scripts et sous-agents candidats du `MOTEUR.md`, additionnés entre rôles ;
-- **les permissions à rendre durables** : chaque accord donné dans un onglet pendant le chantier, avec la seed où le
-  poser ;
+- **les permissions à rendre durables** : chaque accord donné pendant le chantier, classé **durable** (réécrit dans la
+  source, avec le fichier) ou **ponctuel** (avec sa raison). Un accord ni réécrit ni justifié reviendra sur un autre
+  poste ;
 - **l'attente de l'humain après le lancement**, que les vues mesurent. La cible est zéro.
 
 Puis :
