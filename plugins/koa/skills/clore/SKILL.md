@@ -85,6 +85,11 @@ session se dit dans la ligne `Permissions` de ta `CLÔTURE` : le geste, et ce qu
 `autoMode`, ses permissions) pour qu'il passe seul. L'orchestrateur le porte à l'humain dans son compte rendu ; tu
 n'élargis jamais toi-même tes permissions.
 
+**La source des permissions est versionnée, le poste n'en est qu'une copie.** Un accord n'est écrit que dans ta distro
+de ce poste. Si le projet versionne ton bloc `autoMode` (un fichier par rôle au QG), classe chaque accord : **durable**,
+réécrit en famille dans cette source sur ta branche de capitalisation ; ou **ponctuel**, avec sa raison. Ta ligne
+`Permissions` dit lequel, pour chacun.
+
 ## 3. Committer, dépôt par dépôt
 
 1. `git status --porcelain` et `git diff` — **lis** avant de stager.
@@ -143,7 +148,7 @@ Il sort en erreur si un dépôt reste sale ou décalé de son amont : c'est un a
 ## Clôture — <rôle>, cluster <cluster>
 Capitalisation : 1 page au dépôt, 1 consigne au QG, 1 issue rédigée à ouvrir (<lien prérempli>) — ou « rien ».
 Outillage : 1 script créé (où), 1 candidat à 2/3 noté au QG, 1 hook corrigé ; délégué : relevés à koa:explorateur — ou « rien de répété ».
-Permissions : 1 accord donné dans l'onglet, à poser à la seed (le geste, le bloc) — ou « aucune demandée ».
+Permissions : 1 accord donné dans l'onglet, durable, réécrit dans automode-<rôle>.json (le geste, l'entrée) — ou « aucune demandée ».
 Tests : <dépôt> « <dernière ligne de la sortie> », par dépôt dont le code a changé.
 | Dépôt | Commits | Push | État final |
 QG : branche capitalisation/<rôle>-… @<SHA complet>, à relire et fusionner par l'orchestrateur.
@@ -162,7 +167,7 @@ consigné sans destinataire si personne ne l'a demandé :
 CLÔTURE — <rôle>
 Capitalisation : <écrit, où ; proposé, où> — ou « rien »
 Outillage : <créé ou corrigé, où ; candidats et leur compte n/3 ; délégué, à quel sous-agent> — ou « rien de répété »
-Permissions : <chaque accord donné dans l'onglet, et ce qu'il faut poser à la seed> — ou « aucune demandée »
+Permissions : <chaque accord, durable (réécrit dans la source) ou ponctuel (sa raison), et ce qu'il faut poser à la seed> — ou « aucune demandée »
 Poussé : <dépôts ; branche capitalisation/… @<SHA complet> à fusionner> — ou « rien »
 Non refermé : <ce qui tourne ou reste sale> — ou « rien »
 ```

@@ -379,7 +379,10 @@ def lire_permissions(permissions):
             fin = minute(p["Fin"]) if p.get("Fin") else None
         except (KeyError, ValueError) as erreur:
             raise ValueError("demande de permission : date illisible") from erreur
-        lues.append({"qui": p.get("Qui") or "?", "nature": p.get("Nature") or "permission", "debut": debut, "fin": fin})
+        # Le poste où l'accord a été tranché (issue #35 de KoA) : il ne vaut que pour les distros de cette machine, et un
+        # chantier repris ailleurs doit savoir lequel lui manque. Absent des faits écrits avant.
+        lues.append({"qui": p.get("Qui") or "?", "nature": p.get("Nature") or "permission", "debut": debut, "fin": fin,
+                     "poste": p.get("Poste") or ""})
     return lues
 
 
@@ -396,7 +399,7 @@ def joindre_permissions(attentes, permissions, borne):
                 and a["debut"] <= fin and p["debut"] <= (a["fin"] or borne or a["debut"]) for a in jointes):
             continue
         jointes.append({"qui": p["qui"], "cause": "permission", "mission": None, "debut": p["debut"], "fin": p["fin"],
-                        "n": None, "source": "Journal : " + p["nature"]})
+                        "n": None, "source": "Journal : " + p["nature"] + (f" · poste {p['poste']}" if p.get("poste") else "")})
     return sorted(jointes, key=lambda a: (a["debut"], a["qui"]))
 
 
