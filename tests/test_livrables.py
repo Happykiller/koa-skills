@@ -12,7 +12,7 @@ RACINE = Path(__file__).resolve().parents[1]
 SCRIPT = RACINE / "plugins" / "koa" / "scripts" / "livrables.py"
 MODELE = RACINE / "plugins" / "koa" / "skills" / "mener-un-chantier" / "chantier.modele.json"
 sys.path.insert(0, str(SCRIPT.parent))
-from livrables import render, suivre, verdict  # noqa: E402
+from livrables import render, signaux, suivre, verdict  # noqa: E402
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -78,7 +78,7 @@ class Livrables(unittest.TestCase):
         self.assertIn("| I1 | en reprise |", bilan)
         self.assertIn("| Jalons d'intégration / ayant trouvé un défaut | 1 / 1 |", bilan)
         # Deux copies d'une même revue ne font pas deux revues.
-        self.assertIn("| Missions au plan / parties / acceptées | 4 / 3 / 2 |", bilan)
+        self.assertIn("| Missions au plan / parties / acceptées | 5 / 3 / 2 |", bilan)
 
     def test_le_motif_d_une_mission_abandonnee_se_lit_dans_note(self):
         # Issue 23 de KoA : la skill et le modèle disent `note`, le bilan lisait `gap` et sortait « Non renseigné ».
@@ -195,6 +195,7 @@ class Livrables(unittest.TestCase):
             self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
             self.assertTrue(all((Path(d) / n).is_file() for n in ("plan.md", "bilan.md", "rex.md", "livraison.md", "suivi.html")))
             self.assertIn("| M1 | claude-sonnet-5-5 |", (Path(d) / "plan.md").read_text(encoding="utf-8"))
+            self.assertEqual(json.loads(ok.stdout)["signaux"], [])
             casse = Path(d) / "casse.json"
             casse.write_text("{}", encoding="utf-8")
             ko = subprocess.run([sys.executable, str(SCRIPT), str(casse), "--output", d], capture_output=True, text=True)
@@ -466,10 +467,10 @@ class PageDeSuivi(unittest.TestCase):
         self.assertNotIn("mermaid", page)                   # plus de rendu à la merci d'un CDN, ni de libellé jeté
 
     def test_l_avancement_se_lit_en_tete(self):
-        # 45 + 30 prévues faites, sur 45 + 30 + 20 + 50.
-        self.assertIn("<span>Avancement</span><b>52 %</b>", self.page)
+        # 45 + 30 prévues faites, sur 45 + 30 + 20 + 50 + 40 (la mission COM).
+        self.assertIn("<span>Avancement</span><b>41 %</b>", self.page)
         self.assertIn("pondéré par les durées prévues", self.page)
-        self.assertIn("<span>Faites</span><b>2</b><small>sur 5</small>", self.page)
+        self.assertIn("<span>Faites</span><b>2</b><small>sur 6</small>", self.page)
 
     def test_l_heure_de_mise_a_jour_et_le_temps_depuis_viennent_tout_en_haut(self):
         self.assertLess(self.page.index('<div class="page">'), self.page.index('class="fraicheur"'))
@@ -660,6 +661,74 @@ class NoteDeLivraison(unittest.TestCase):
         self.assertEqual(self.note(capabilities=self.livree()), self.note(capabilities=self.livree()))
 
 
+class MissionCom(unittest.TestCase):
+    """Issue 34 de KoA : la note de livraison du métier s'ajoutait après la mise en production, cinq fois sur un même
+    cluster. Le registre dit au cadrage si le chantier livre, et chaque actualisation réclame la mission COM qui manque."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+
+    def sans(self, *ids, **champs):
+        registre = copy.deepcopy(self.registre)
+        registre["missions"] = [m for m in registre["missions"] if m["id"] not in ids]
+        registre.update(champs)
+        return registre
+
+    def test_le_modele_porte_sa_mission_com_et_ne_signale_rien(self):
+        self.assertEqual(signaux(render_et_registre(self.registre)), [])
+        self.assertIn("## Signaux\n\nAucun", render(self.registre)["plan.md"])
+
+    def test_un_plan_qui_livre_sans_mission_com_le_dit(self):
+        registre = self.sans("COM")
+        plan = render(registre)["plan.md"]
+        self.assertIn("le plan n'a pas de mission COM (kind « com »)", plan)
+        self.assertLess(plan.index("## Signaux"), plan.index("## Liste de départ"))
+        self.assertEqual(len(signaux(registre)), 1)
+
+    def test_une_mission_com_abandonnee_ne_compte_pas(self):
+        registre = copy.deepcopy(self.registre)
+        next(m for m in registre["missions"] if m["id"] == "COM")["state"] = "abandonnée"
+        self.assertIn("pas de mission COM", " ".join(signaux(render_et_registre(registre))))
+
+    def test_un_chantier_qui_ne_livre_pas_n_en_demande_pas(self):
+        self.assertEqual(signaux(render_et_registre(self.sans("COM", delivery=False))), [])
+
+    def test_un_registre_muet_sur_la_livraison_le_dit(self):
+        registre = self.sans("COM")
+        del registre["delivery"]
+        self.assertIn("ne dit pas si le chantier livre", " ".join(signaux(render_et_registre(registre))))
+
+    def test_une_mission_sans_prevu_se_signale_par_son_id(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["missions"][1]["estimate_min"]
+        self.assertIn("Sans « Prévu » (estimate_min) : M2.", " ".join(signaux(render_et_registre(registre))))
+
+    def test_un_chantier_clos_ne_signale_plus(self):
+        self.assertEqual(signaux(render_et_registre(self.sans("COM", closed=True))), [])
+
+    def test_une_nature_ou_une_reponse_mal_ecrite_est_refusee(self):
+        registre = copy.deepcopy(self.registre)
+        next(m for m in registre["missions"] if m["id"] == "COM")["kind"] = "COM"
+        with self.assertRaises(ValueError):
+            render(registre)
+        with self.assertRaises(ValueError):
+            render(dict(copy.deepcopy(self.registre), delivery="oui"))
+
+    def test_la_ligne_de_commande_rend_les_signaux(self):
+        with tempfile.TemporaryDirectory() as d:
+            registre = Path(d) / "chantier.json"
+            registre.write_text(json.dumps(self.sans("COM")), encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPT), str(registre), "--output", d], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("pas de mission COM", json.loads(r.stdout)["signaux"][0])
+
+
+def render_et_registre(registre):
+    """Les signaux se lisent sur un registre validé, comme la ligne de commande les calcule après le rendu."""
+    render(registre)
+    return registre
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -680,7 +749,7 @@ class NiveauVise(unittest.TestCase):
         self.registre["missions"][0]["model"] = "opus"
         rendu = render(self.registre, JOURNAL, COUTS)
         self.assertIn("| opus / high (écart) |", rendu["plan.md"])
-        self.assertIn("| Missions à un niveau visé / hors du niveau visé | 4 / 1 (M1) |", rendu["bilan.md"])
+        self.assertIn("| Missions à un niveau visé / hors du niveau visé | 5 / 1 (M1) |", rendu["bilan.md"])
 
     def test_un_sous_agent_moins_cher_n_est_pas_un_ecart(self):
         self.registre["missions"][0]["model"] = "opus"

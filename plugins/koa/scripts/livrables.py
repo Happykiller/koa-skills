@@ -25,6 +25,9 @@ PAS_MESURE = "pas mesuré"
 MODELES_VISES = ("sonnet", "opus", "haiku", "fable")
 EFFORTS_VISES = ("low", "medium", "high", "xhigh", "max")
 NON_RENSEIGNE = "Non renseigné"
+# La nature d'une mission, quand elle n'est pas un développement : fermée, pour qu'un « COM » ou un « Com » ne passe pas
+# pour une mission ordinaire et ne fasse taire le signal qui la réclame.
+NATURES = ("com",)
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
 
 
@@ -139,7 +142,34 @@ def lire_registre(data):
             valeur = m.get(cle, "")
             if valeur not in ("", *permis):
                 raise ValueError(f"{m['id']} : {cle} « {valeur} » inconnu — {', '.join(permis)}, ou rien")
+        if m.get("kind", "") not in ("", *NATURES):
+            raise ValueError(f"{m['id']} : kind « {m['kind']} » inconnu — {', '.join(NATURES)}, ou rien")
+    if data.get("delivery") is not None and not isinstance(data["delivery"], bool):
+        raise ValueError("delivery : true si le chantier livre, false sinon — la réponse du cadrage")
     return data
+
+
+def signaux(data):
+    """Ce que le plan doit corriger avant de partir, dit à l'orchestrateur par la réponse de chantier_actualiser.
+
+    Issue 34 de KoA : la note de livraison du métier n'était pas une mission du plan. L'orchestrateur l'ajoutait après la
+    mise en production — cinq fois sur un même cluster, une heure de plus la dernière —, malgré une consigne de seed et
+    une mémoire : une règle que seule la prose porte s'oublie au moment du plan. Le registre la vérifie donc, à chaque
+    actualisation, comme il dit déjà une mission sans « Prévu »."""
+    actives = [m for m in data["missions"] if m.get("state") != "abandonnée"]
+    dits = []
+    if data.get("closed"):
+        return dits
+    if data.get("delivery") is None:
+        dits.append("Le registre ne dit pas si le chantier livre (delivery, au cadrage) : la mission COM ne se contrôle pas.")
+    elif data["delivery"] and actives and not any(m.get("kind") == "com" for m in actives):
+        dits.append("Le chantier livre (delivery) et le plan n'a pas de mission COM (kind « com ») : la note de livraison du "
+                    "métier, PO pour le texte et le rendu, QA pour les captures et la relecture, après le constat en recette.")
+    sans_prevu = [m["id"] for m in actives if not prevu(m)]
+    if sans_prevu:
+        dits.append(f"Sans « Prévu » (estimate_min) : {', '.join(sans_prevu)}. Le Gantt leur prête {PREVU_PAR_DEFAUT} min, "
+                    "et ni l'avancement ni la couleur des durées ne se lisent.")
+    return dits
 
 
 # Une capture se publie avec la page, sous ce chemin relatif : rien hors de `captures/`, aucun lien qui sortirait du QG.
@@ -776,7 +806,9 @@ def render(data, evenements=None, couts=None, permissions=None):
             f"**Cadrage** : {clean(data.get('framing'))}  \n"
             f"**Équipe** : {clean(data.get('team'))}  \n"
             f"**État au** : {etat_au(borne, journal)}\n\n"
-            "## Liste de départ\n\n" + depart +
+            "## Signaux\n\n" + ("".join(f"- {clean(x)}\n" for x in signaux(data))
+                                or "Aucun : le plan porte ce que le registre contrôle.\n") +
+            "\n## Liste de départ\n\n" + depart +
             "\n## Features\n\n" + tableau(["Feature", "Branche", "Finalisation"],
                                         [[f.get("name"), f.get("branch"), f.get("finalize")] for f in data["features"]]) +
             "\n## Missions\n\n" + tableau(["Id", "Vague", "Feature", "Pour", "Dépend de", "Relu par", "Criticité", "État",
@@ -1675,7 +1707,8 @@ def main(argv=None):
         for nom, contenu in documents.items():
             with (a.output / nom).open("w", encoding="utf-8", newline="\n") as fichier:
                 fichier.write(contenu)
-        print(json.dumps({"documents": sorted(documents), "faits": evenements is not None}))
+        # Les signaux voyagent dans la réponse : l'orchestrateur ne relit pas les vues, il lit ce que chantier_actualiser rend.
+        print(json.dumps({"documents": sorted(documents), "faits": evenements is not None, "signaux": signaux(data)}))
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as e:
         print(json.dumps({"erreur": str(e)}, ensure_ascii=False))
         sys.exit(2)
