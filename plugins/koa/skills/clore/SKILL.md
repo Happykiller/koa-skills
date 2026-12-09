@@ -110,7 +110,14 @@ doublons et ses contradictions. Tout autre rôle pousse une branche courte, à s
 ```bash
 b="capitalisation/<rôle>-$(date +%Y%m%d-%H%M)"
 git switch -c "$b" && git push -u origin "$b"
+d=$(git rev-parse --abbrev-ref origin/HEAD); d=${d#origin/}
+git switch -C "$d" "origin/$d"
 ```
+
+**Puis reviens sur la branche par défaut, alignée sur le distant** : tes commits sont sur la branche
+poussée, et c'est elle que l'orchestrateur fusionne. Si tu restes dessus, ton QG ne suit plus : une fois
+la branche fusionnée et supprimée, KoA ne sait plus le mettre à jour, et tu relis un QG figé au jour de ta
+clôture.
 
 **La branche poussée est la demande de relecture** : ni PR, ni `gh`, quelle que soit la forge — elle n'est
 qu'un dépôt distant. L'orchestrateur la relit et la fusionne ; donne son nom et son SHA complet dans ta
