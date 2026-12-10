@@ -2,7 +2,7 @@
 """Ce que `claude plugin validate` ne voit pas, vérifié avant chaque publication.
 
 - chaque skill a un frontmatter en première ligne, un `name` égal à son dossier, une description ;
-- chaque sous-agent livré a un `name` égal à son fichier, une description, et déclare `tools` et `model` ;
+- chaque sous-agent livré a un `name` égal à son fichier, une description, et déclare `tools`, `model` et `effort` ;
 - la marketplace liste exactement les plugins du dépôt, sous le nom de leur `plugin.json` ;
 - aucun motif de fuite : chemin personnel, jeton, adresse électronique ;
 - aucun format pensé pour d'autres outils (le framework est typé Claude) ;
@@ -70,7 +70,10 @@ def fautes_agent(plugin, nom, texte):
     """Sans `model`, un sous-agent hérite du modèle de la session : c'est le défaut que ces agents existent pour éviter.
     Mesuré sur un cluster, le 05/11/2026 : le seul sous-agent lancé en 2 509 tours tournait sur le modèle de sa session.
     Sans `tools`, il hérite de tous les outils, écriture comprise. Une description se paie à chaque tour, comme celle
-    d'une skill."""
+    d'une skill.
+    Sans `effort`, un sous-agent sur un autre modèle que la session n'a pas de niveau documenté : la page des
+    sous-agents de Claude Code (« When a subagent has no effort field ») ne dit que le cas du même modèle, qui prend le
+    niveau de la session — un maître en effort élevé y entraîne sa corvée. `effort` passe devant ce niveau."""
     fm = frontmatter(texte)
     if fm is None:
         return [f"{plugin}:{nom} : pas de frontmatter en première ligne"]
@@ -84,6 +87,8 @@ def fautes_agent(plugin, nom, texte):
         fautes.append(f"{plugin}:{nom} : la description ne dit pas quand se déclencher (« quand : … »)")
     if fm.get("model") in (None, "", "inherit"):
         fautes.append(f"{plugin}:{nom} : pas de `model` explicite, il hériterait de celui de la session")
+    if not fm.get("effort"):
+        fautes.append(f"{plugin}:{nom} : pas d'`effort` explicite, son niveau dépendrait de la session qui l'appelle")
     if not fm.get("tools"):
         fautes.append(f"{plugin}:{nom} : pas de `tools` explicites, il hériterait de tous les outils")
     return fautes

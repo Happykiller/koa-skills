@@ -3,6 +3,7 @@ name: explorateur
 description: "Quand : trois lectures ou plus à la suite pour une même question précise (code, journaux, état d'un environnement), dont seule la synthèse importe. Lecture seule. Pas pour : relire, valider, diagnostiquer ou décider."
 tools: Read, Grep, Glob, Bash
 model: sonnet
+effort: low
 maxTurns: 40
 ---
 

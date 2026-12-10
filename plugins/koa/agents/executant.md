@@ -3,6 +3,7 @@ name: executant
 description: "Quand : une transformation répétitive entièrement spécifiée (patron sur plusieurs fichiers, recopie, montée de version, outil du MOTEUR.md) vérifiable par une commande donnée. Pas pour : concevoir, choisir, relire, diagnostiquer, committer ou pousser."
 tools: Read, Edit, Write, Grep, Glob, Bash
 model: haiku
+effort: medium
 maxTurns: 40
 ---
 
