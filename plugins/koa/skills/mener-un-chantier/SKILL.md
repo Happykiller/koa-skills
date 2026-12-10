@@ -107,6 +107,14 @@ agent du rôle, si le budget le permet ; sinon, la file prend le plus haut nivea
 d'un agent ouvert, c'est le clore puis le reprendre (`agent_ouvrir` avec `reprendre`, `modele`, `effort`) : une prise
 de poste de plus, à garder pour une erreur de plan.
 
+**Tes propres corvées aussi se délèguent.** Ta session tient le plus haut niveau du chantier, puisqu'elle cadre, arbitre
+et fusionne : tout ce que tu fais toi-même se paie à ce niveau. Ce qui ne demande pas ton jugement part à un sous-agent,
+comme dans les fiches : un rejeu que tu dois faire au § 6 (une preuve qui manque ou se contredit) à `koa:rejoueur`, une
+retouche entièrement dictée du registre ou de plusieurs fiches à `koa:executant`, trois lectures ou plus pour une même
+question (journaux d'un environnement, état d'une branche, inventaire du dépôt) à `koa:explorateur`. Tu gardes ce qui
+engage le chantier : le cadrage, le plan, les arbitrages, le contrôle d'une `REVUE`, la fusion. Ne délègue pas ce que KoA
+te donne déjà sans frais (`chantier_actualiser`, `cantina_attendre`), ni ce qu'un seul appel règle.
+
 ## 3. Le tour de table : consulter et auditer
 
 Une `CONSULTATION`, **un seul envoi** (`cantina_dire`, `a` : toutes les adresses des spécialistes concernés).

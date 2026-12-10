@@ -153,7 +153,7 @@ Garde-fous :
   avec sa colonne « quand s'en servir » ; sa ligne de candidat en sort.
 - **Le gain se chiffre** : occurrences, coût évité par fois, coût de fabrication. Un outil qui coûte plus à
   écrire qu'il ne rendra en trois chantiers reste un candidat.
-- **Un sous-agent déclare toujours son `model`** : sans lui, il hérite de celui de la session, et n'économise rien.
+- **Un sous-agent déclare toujours son `model` et son `effort`** : sans le premier, il hérite du modèle de la session et n'économise rien ; sans le second, son niveau dépend de la session qui l'appelle, et un maître en effort élevé y entraîne sa corvée.
   Il dit dans sa `description` quand s'en servir et quand ne pas s'en servir : c'est elle qui le fait appeler.
 
 ## 4. Écrire comme au QG
