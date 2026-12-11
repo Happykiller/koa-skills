@@ -37,8 +37,8 @@ décisions, les observations, les capacités, le titre de chaque vague (`waves`)
 **Actualiser** = `chantier_actualiser` (`table`, `chantier`, `generateur` : `${CLAUDE_PLUGIN_ROOT}/scripts/livrables.py`).
 KoA y joint les faits de la Cantina et écrit sous `docs/chantiers/<chantier>/genere/` : `plan.md` (missions, états,
 heures, Gantt, blocages, attentes de l'humain), `bilan.md` (pour le pilote), `rex.md` (amélioration continue), `livraison.md` (la
-livraison, pour les agents), **`livraison.html`, la note de livraison du métier** (§ 8) et **`suivi.html`, la page de
-suivi de l'humain**. Il y joint aussi le **coût par mission** (modèle,
+livraison, pour les agents), **`livraison.html`, la note de livraison du métier** (§ 8), **`rex.html`, la page du
+retour d'expérience** (§ 9) et **`suivi.html`, la page de suivi de l'humain**. Il y joint aussi le **coût par mission** (modèle,
 effort, tours, jetons), qu'il lit dans les transcripts : ne le compte pas, ne le recopie pas, il ne te coûte rien. Il ne
 rend que les chemins : ne relis pas les vues pour les recopier, cite-les. Sans cet outil,
 `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/livrables.py" <chantier.json> --output <dossier>/genere` rend les mêmes vues,
@@ -48,7 +48,8 @@ heures et coûts « pas mesuré », états tirés d'un champ `state` que tu tien
 validée : l'heure de mise à jour et le temps écoulé tout en haut, l'avancement, le Gantt du plan entier, la durée réelle
 en couleur face au prévu, le coût par mission. Publie-la en artefact sans la réécrire ni la retoucher : chaque page
 refaite par un chantier a perdu un réglage obtenu au précédent. Une forme à changer se demande dans koa-skills, pas dans
-un outil du QG.
+un outil du QG. Il en va de même de `genere/rex.html` : suivi, REX et compte rendu d'étude partagent un seul motif,
+sombre et doré, que l'humain a choisi — une page technique refaite à la main en sortirait.
 
 **Actualiser, c'est générer puis publier, dans le même tour.** L'humain ne voit que la page publiée : au chantier qui a
 fait écrire cette règle, la page a été générée six fois et publiée deux, et l'humain a regardé à 17:20 l'état de 17:00.
@@ -65,7 +66,9 @@ prochain envoi de fiches, au plus tard à la clôture ; une réponse sans `commi
 désigner chacune sans ambiguïté : le suivi par le **nom du chantier**, le REX par **`REX-<chantier>`**, la note de
 livraison par **`LIV-<chantier>`** — le générateur les écrit en tête de leur vue. Le titre de tout artefact que tu
 publies commence par cette référence, le nom du chantier écrit en entier : `Suivi <chantier>`, `REX-<chantier> — …`,
-`LIV-<chantier> — …`. Un titre abrégé (« REX c33 — articles et MEP ») ne se retrouve pas. Tes messages à l'humain
+`LIV-<chantier> — …`. Un compte rendu d'étude se cite par son identifiant (`ETU-011-1`) : il se rend dans le même
+motif par `python3 "${CLAUDE_PLUGIN_ROOT}/scripts/etude.py" <etude.json> --output <dossier>`, depuis une source au
+format d'`etude.modele.json`, et se publie tel quel sous le titre `ETU-011-1 — …`. Un titre abrégé (« REX c33 — articles et MEP ») ne se retrouve pas. Tes messages à l'humain
 citent la référence avec chaque lien.
 
 ## 1. Ouvrir le dossier et cadrer
@@ -377,8 +380,11 @@ question. Rouvrir un agent clos pour livrer coûte une prise de poste de plus.
 
 `cantina_releve` pour les chiffres de la table. Range au registre les observations du chantier (`observations` : le
 fait, sa preuve, la cause établie ou l'hypothèse, le coût s'il se mesure, la portée, l'action ; un doublon porte
-`duplicate_of`), puis actualise : `genere/rex.md` est la rétrospective, `genere/bilan.md` le bilan du pilote, avec les
-mesures que le journal permet. **Chaque attente de l'humain après le lancement est une observation**, rapprochée de
+`duplicate_of`), **la plus coûteuse en tête** — la page du REX les montre dans l'ordre du registre —, et
+`rex_summary`, une phrase : ce que le chantier retient, en tête de la page. Puis actualise : `genere/rex.html` est la
+rétrospective de l'humain, les actions d'abord, chaque observation en carte, citable (`REX-<chantier> / O3`) ;
+publie-la telle quelle et note son URL au registre (`rex_url`) ; `genere/rex.md` et `genere/bilan.md` restent pour
+les agents, avec les mesures que le journal permet. **Chaque attente de l'humain après le lancement est une observation**, rapprochée de
 l'audit : le geste était-il à la liste de départ ? Si oui, pourquoi l'essai à blanc ne l'a-t-il pas montré ? Sinon,
 quelle rubrique de l'`AVIS` l'aurait fait voir ?
 
@@ -389,8 +395,10 @@ comme règle de grille pour ce cluster.
 
 **La page de suivi devient le bilan.** Passe au registre `closed: true`, les critères d'acceptation du cadrage confrontés
 au résultat (`acceptance` : `criterion`, `state` — `réalisé`, `non réalisé` ou `pas vérifié` —, `evidence`) et les
-obstacles résolus seuls (`resolved` : `obstacle`, `solution`, `removed`), actualise et publie à la même URL : l'humain lit
-le chantier en tête de la page qu'il suivait, sans cloner le QG. Les `.md` de `genere/` restent pour les agents.
+obstacles résolus seuls (`resolved` : `obstacle`, `solution`, `removed`), donne à chaque risque son état de fin
+(`levé`, `survenu`, `écarté`… : un risque resté `ouvert` se lit « ouvert à la clôture »), actualise et publie à la même
+URL : l'humain lit le chantier en tête de la page qu'il suivait, sans cloner le QG. Les `.md` de `genere/` restent pour
+les agents.
 
 Le `COMPTE RENDU` final s'adresse à l'humain qui revient : consigné sans destinataire, il donne **d'abord le lien de la
 page de bilan**, puis celui de **la note de livraison** (`livraison_url`), à diffuser au métier, cite les vues sans

@@ -1,0 +1,33 @@
+{
+  "id": "ETU-001-1",
+  "date": "2026-11-18",
+  "title": "Connexion : ce que l'étude a trouvé avant de construire, et vos retours de l'atelier",
+  "summary": "La carte « Se connecter » a été étudiée ligne par ligne, avec vos maquettes et ce que l'application fait déjà. Elle est constructible telle qu'elle est écrite ; un point attend votre réponse.",
+  "verdict": "constructible telle qu'écrite",
+  "audience": "Pour l'équipe métier",
+  "card": { "id": "AR-12", "name": "Se connecter", "version": "version du 17/11" },
+  "tickets_url": "https://suivi.example.org/browse/{ticket}",
+  "tickets": 6,
+  "points": [
+    { "id": "P1", "title": "Le blocage après trois essais n'a pas de durée", "nature": "écart dans la carte", "severity": "important",
+      "finding": "La carte dit qu'un compte se bloque après trois essais manqués, sans dire pour combien de temps.",
+      "choice": "Le compte se débloque seul au bout d'un quart d'heure.", "settled": "",
+      "expected": "Un quart d'heure vous convient-il, ou faut-il un déblocage par l'administrateur ?", "tickets": ["APP-41"] },
+    { "id": "P2", "title": "Le mot de passe oublié n'est pas dans la carte", "nature": "hors périmètre", "severity": "mineur",
+      "finding": "Les maquettes montrent un lien « Mot de passe oublié » que la carte ne décrit pas.",
+      "choice": "Le lien n'est pas affiché ; il viendra avec sa propre carte.", "settled": "Décidé à l'atelier du 17/11.",
+      "expected": "", "tickets": ["APP-42"] }
+  ],
+  "feedback_title": "Vos retours de l'atelier du 17 novembre",
+  "feedback": [
+    { "ticket": "APP-30", "request": "Retenir l'adresse sur le poste", "checked": "Le navigateur le fait déjà, sans rien construire.",
+      "where": "page de connexion", "taken_into": "APP-43" }
+  ],
+  "acceptance": [
+    { "text": "Une utilisatrice saisit son adresse et son mot de passe, et voit son tableau de bord.", "criterion": "CA12.1" },
+    { "text": "Après trois essais manqués, le compte refuse la connexion pendant un quart d'heure.", "criterion": "CA12.3" }
+  ],
+  "screens": [
+    { "file": "captures/connexion.png", "caption": "La page de connexion, telle que la carte la dessine." }
+  ]
+}

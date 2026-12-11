@@ -59,7 +59,8 @@ class Livrables(unittest.TestCase):
         self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
 
     def test_le_modele_livre_avec_la_skill_se_genere(self):
-        self.assertEqual(set(render(self.registre)), {"plan.md", "bilan.md", "rex.md", "livraison.md", "livraison.html", "suivi.html"})
+        self.assertEqual(set(render(self.registre)), {"plan.md", "bilan.md", "rex.md", "livraison.md", "livraison.html",
+                                                       "rex.html", "suivi.html"})
 
     def test_les_heures_et_les_etats_viennent_du_journal(self):
         plan = render(self.registre, JOURNAL)["plan.md"]
@@ -119,12 +120,12 @@ class Livrables(unittest.TestCase):
         self.assertIn("| Se connecter | depuis la page d'accueil, avec son adresse |", render(registre)["livraison.md"])
 
     def test_le_rex_et_la_note_portent_une_reference_citable(self):
-        registre = dict(copy.deepcopy(self.registre), name="c33-ouv004-articles-mep")
+        registre = dict(copy.deepcopy(self.registre), name="c3-socle-recette")
         vues = render(registre)
-        self.assertTrue(vues["rex.md"].startswith("# REX-c33-ouv004-articles-mep — "))
-        self.assertTrue(vues["livraison.md"].startswith("# LIV-c33-ouv004-articles-mep — "))
-        self.assertIn('Réf. <code>LIV-c33-ouv004-articles-mep</code>', vues["livraison.html"])
-        self.assertIn("<title>LIV-c33-ouv004-articles-mep — ", vues["livraison.html"])
+        self.assertTrue(vues["rex.md"].startswith("# REX-c3-socle-recette — "))
+        self.assertTrue(vues["livraison.md"].startswith("# LIV-c3-socle-recette — "))
+        self.assertIn('Réf. <code>LIV-c3-socle-recette</code>', vues["livraison.html"])
+        self.assertIn("<title>LIV-c3-socle-recette — ", vues["livraison.html"])
 
     def test_pas_verifie_absent_ne_se_lit_pas_vide(self):
         self.assertIn("| M2 | Non renseigné |", render(self.registre)["bilan.md"])
@@ -308,7 +309,7 @@ class GanttQuiDitVrai(unittest.TestCase):
         registre["closed"] = True
         registre["missions"].append({"id": "M9", "wave": 3, "owner": "@cluster-a-tech", "estimate_min": 30, "result": "absorbée"})
         page = render(registre, JOURNAL)["suivi.html"]
-        gantt = page[page.index('<div class="gantt"'):page.index("<h2>Missions</h2>")]
+        gantt = page[page.index('<div class="gantt"'):page.index('<section id="missions">')]
         # I1, partie sans être acceptée : ni rouge ni en cours
         self.assertIn('data-id="I1" data-etat="off" data-debut="2026-11-01T10:55"', gantt)
         self.assertNotIn('data-id="M9"', gantt)             # jamais partie : hors du plan
@@ -380,12 +381,12 @@ class AttentesDeLHumain(unittest.TestCase):
                        "@orchestrateur attend une permission depuis 60 s", "2026-10-20T09:01:00")
         levee = dit(-1, "ATTENTE LEVÉE", None, "koa", "orchestrateur", "ATTENTE LEVÉE — @orchestrateur", "2026-10-20T09:05:00")
         page = render(self.registre, [ancienne, levee] + ATTENTES, COUTS)["suivi.html"]
-        gantt = page[page.index('<div class="gantt"'):page.index("<h2>Missions</h2>")]
+        gantt = page[page.index('<div class="gantt"'):page.index('<section id="missions">')]
         self.assertNotIn("20/10", gantt[:gantt.index('class="g-corps"')])   # l'axe ne remonte pas au 20/10
         self.assertIn("<span style=\"left:0.00%\">01/11 10:00</span>", gantt)
         ecartee = "1 attente de l&#x27;humain d&#x27;un chantier précédent écartée (dès le 20/10 09:00)"
         self.assertIn(ecartee, gantt)
-        self.assertIn(ecartee, page[page.index("<h2>Attentes de l’humain</h2>"):])   # dite, pas tue
+        self.assertIn(ecartee, page[page.index("<h3>Attentes de l’humain</h3>"):])   # dite, pas tue
 
     def test_une_attente_d_un_chantier_precedent_ne_compte_pas(self):
         # Chantier c32 : « 39 min, 78 % du chantier », dont 16 min venues du 27/11 et du 04/12.
@@ -415,7 +416,7 @@ class AttentesDeLHumain(unittest.TestCase):
         self.assertIn('<div class="fraicheur attend"><span><b>L’équipe t’attend</b> : @cluster-a-po (permission, depuis 01/11 14:00)', page)
         self.assertLess(page.index("fraicheur attend"), page.index("<header>"))
         self.assertIn("<span>Attente de l’humain</span><b style=\"font-size:20px\">3 h 09</b><small>71 % du chantier</small>", page)
-        self.assertIn('<div class="bloc alerte"><h2>Attentes de l’humain</h2>', page)
+        self.assertIn('<div class="bloc alerte"><h3>Attentes de l’humain</h3>', page)
 
     def test_sans_attente_rien_ne_s_affole(self):
         vues = render(self.registre, JOURNAL, COUTS)
@@ -451,11 +452,11 @@ class PageDeSuivi(unittest.TestCase):
         self.assertIn('<b class="duree ok">17 min</b><div class="note">en cours</div>', self.page)
 
     def test_le_cout_par_mission_est_toujours_la(self):
-        self.assertIn("<h2>Coût par mission</h2>", self.page)
+        self.assertIn('<span class="no">03</span>Coût par mission</h2>', self.page)
         self.assertIn('<td class="mono">M1</td><td class="num">claude-sonnet-5-5</td>', self.page)
         self.assertIn('<tr class="total"><td class="mono">total</td>', self.page)
         sans = render(self.registre, JOURNAL)["suivi.html"]
-        self.assertIn("<h2>Coût par mission</h2>", sans)
+        self.assertIn("Coût par mission</h2>", sans)
         self.assertIn("Pas mesuré : la génération n'a pas reçu les coûts", sans)
 
     def test_le_gantt_montre_le_plan_entier(self):
@@ -483,7 +484,8 @@ class PageDeSuivi(unittest.TestCase):
     def test_l_heure_de_mise_a_jour_et_le_temps_depuis_viennent_tout_en_haut(self):
         self.assertLess(self.page.index('<div class="page">'), self.page.index('class="fraicheur"'))
         self.assertLess(self.page.index('class="fraicheur"'), self.page.index("<header>"))
-        self.assertIn('data-maj="2026-11-01T11:12"><span><b>Mise à jour</b> : 01/11 11:12', self.page)
+        self.assertIn('<div class="fraicheur" data-maj="2026-11-01T11:12"><span class="ref">socle de l&#x27;application</span>'
+                      '<span>Suivi de chantier</span><span><b>Mise à jour</b> : 01/11 11:12', self.page)
         self.assertIn('data-depuis="2026-11-01T11:12" data-prefixe="· il y a "', self.page)
         self.assertIn("<b>Chantier parti</b> : 01/11 10:05", self.page)
         self.assertIn("pas mesurée, aucun fait de la Cantina reçu", render(self.registre)["suivi.html"])
@@ -886,3 +888,86 @@ class CoutsVentiles(unittest.TestCase):
         plan = render(self.registre, JOURNAL, COUTS)["plan.md"]
         self.assertNotIn("### Par agent", plan)
         self.assertNotIn("### Par modèle", plan)
+
+
+class MotifTechnique(unittest.TestCase):
+    """Suivi, REX et étude dans un seul motif, sombre et doré (11/12/2026), et les défauts relevés au suivi du c33."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+
+    def test_le_suivi_et_le_rex_partagent_le_motif_sombre(self):
+        from livrables import STYLE_TECH
+        vues = render(self.registre, JOURNAL, COUTS)
+        for nom in ("suivi.html", "rex.html"):
+            self.assertIn(STYLE_TECH, vues[nom])
+            self.assertIn("color-scheme: dark", vues[nom])
+            self.assertNotIn("IBM Plex", vues[nom])
+            self.assertIn('<nav class="sommaire"', vues[nom])
+            self.assertIn('<footer class="pied">', vues[nom])
+
+    def test_les_missions_hors_du_plan_tiennent_en_une_ligne(self):
+        page = render(self.registre, JOURNAL, COUTS)["suivi.html"]
+        self.assertIn('<td class="mono">hors du plan</td>', page)
+        self.assertNotIn('<td class="mono">L1</td>', page)
+        self.assertIn("« hors du plan » : L1", page)
+        self.assertIn("| L1 |", render(self.registre, JOURNAL, COUTS)["plan.md"])   # le détail reste pour les agents
+
+    def test_une_decision_sans_texte_ne_fait_pas_de_puce_vide(self):
+        registre = copy.deepcopy(self.registre)
+        registre["decisions"] += [{}, {"decision": "", "reason": ""}]
+        page = render(registre, JOURNAL, COUTS)["suivi.html"]
+        self.assertNotIn('<li><div class="note"></div></li>', page)
+        self.assertNotIn("<li></li>", page)
+        self.assertTrue(any("2 décision(s) sans texte" in s for s in signaux(registre)))
+
+    def test_un_long_suivi_se_replie(self):
+        registre = copy.deepcopy(self.registre)
+        registre["follow_up"] = [f"point {i}" for i in range(12)]
+        page = render(registre, JOURNAL, COUTS)["suivi.html"]
+        self.assertIn("<details><summary>Voir les 4 autres</summary><ul><li>point 8</li>", page)
+
+    def test_un_risque_encore_ouvert_au_bilan_se_dit_tel(self):
+        self.assertIn('<td><span class="pill run">ouvert</span></td>', render(self.registre, JOURNAL, COUTS)["suivi.html"])
+        registre = dict(copy.deepcopy(self.registre), closed=True)
+        self.assertIn('<span class="pill todo">ouvert à la clôture</span>', render(registre, JOURNAL, COUTS)["suivi.html"])
+
+    def test_une_attente_lue_au_journal_dit_sa_source_et_pas_un_numero_vide(self):
+        page = render(self.registre, ATTENTES, COUTS, PERMISSIONS)["suivi.html"]
+        self.assertIn('<span class="mono">(Journal : règles demandées)</span>', page)
+        self.assertNotIn("(n°)", page)
+
+    def test_chaque_page_cite_ses_freres_par_leur_reference(self):
+        registre = dict(copy.deepcopy(self.registre), closed=True, rex_url="https://claude.ai/artifact/rex",
+                        suivi_url="https://claude.ai/artifact/suivi")
+        vues = render(registre, JOURNAL, COUTS)
+        self.assertIn('<a href="https://claude.ai/artifact/rex">REX-socle de l&#x27;application</a>', vues["suivi.html"])
+        self.assertIn("<b>LIV-socle de l&#x27;application</b>", vues["suivi.html"])        # livre, adresse pas encore connue
+        self.assertIn('<a href="https://claude.ai/artifact/suivi">socle de l&#x27;application</a>', vues["rex.html"])
+        en_cours = render(self.registre, JOURNAL, COUTS)["suivi.html"]
+        self.assertNotIn("REX-", en_cours[:en_cours.index("<header>")])                      # pas de REX avant la clôture
+
+    def test_le_rex_a_sa_page_ses_actions_d_abord_ses_observations_en_cartes(self):
+        page = render(self.registre, JOURNAL, COUTS)["rex.html"]
+        self.assertIn("<title>REX-socle de l&#x27;application — Retour d’expérience</title>", page)
+        self.assertIn('<span class="ref">REX-socle de l&#x27;application</span>', page)
+        self.assertLess(page.index("Actions à porter</h2>"), page.index("Observations</h2>"))
+        self.assertIn('<td><a class="id" href="#O1">O1</a></td><td>lister les secrets au plan, avant la vague 1</td>', page)
+        self.assertIn('<article class="carte" id="O1"><div class="carte-tete"><span class="id">O1</span>'
+                      "<h3>M2 a attendu 40 min un secret de recette</h3>", page)
+        self.assertIn('<dt>Preuve</dt><dd class="preuve">BLOCAGE n°57</dd>', page)
+        self.assertIn("<span>Attente après lancement</span>", page)
+        self.assertIn("Missions au plan / parties / acceptées", page)
+
+    def test_le_rex_dit_ce_qu_il_n_a_pas_mesure_et_echappe_tout(self):
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][0]["fact"] = "<script>alert(1)</script>"
+        registre["rex_summary"] = "<b>retenu</b>"
+        page = render(registre)["rex.html"]
+        self.assertNotIn("<script>alert", page)
+        self.assertIn('<p class="chapeau">&lt;b&gt;retenu&lt;/b&gt;</p>', page)
+        self.assertIn("pas mesurées", page)
+
+    def test_le_rex_est_deterministe(self):
+        self.assertEqual(render(self.registre, JOURNAL, COUTS)["rex.html"],
+                         render(copy.deepcopy(self.registre), copy.deepcopy(JOURNAL), copy.deepcopy(COUTS))["rex.html"])
