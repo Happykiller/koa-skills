@@ -29,6 +29,15 @@ NON_RENSEIGNE = "Non renseigné"
 # pour une mission ordinaire et ne fasse taire le signal qui la réclame.
 NATURES = ("com",)
 SHA = re.compile(r"\b[0-9a-f]{40}\b")
+# La référence d'un livrable : ce que l'humain cite en discussion pour le désigner sans ambiguïté, comme ETU-011-1 pour
+# un compte rendu d'étude. Le suivi se cite par le nom du chantier ; le REX et la note n'avaient que leur titre,
+# « Vos devis se font dans l'application… », qui ne se cite pas. Un chantier n'a qu'un REX et qu'une note, republiés à
+# la même adresse : le préfixe et le nom du chantier suffisent à l'unicité.
+REFERENCES = {"rex": "REX", "livraison": "LIV"}
+
+
+def reference(livrable, nom):
+    return f"{REFERENCES[livrable]}-{nom}"
 
 
 def clean(value):
@@ -846,7 +855,7 @@ def render(data, evenements=None, couts=None, permissions=None):
 
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
     doublons = [o for o in data["observations"] if o.get("duplicate_of")]
-    rex = (f"# Retour d'expérience — {nom}\n\n"
+    rex = (f"# {reference('rex', nom)} — Retour d'expérience du chantier {nom}\n\n"
            "## Observations\n\n" + tableau(["Id", "Fait", "Preuve", "Cause établie ou hypothèse", "Coût", "Portée", "Action"],
                                            [[o.get("id"), o.get("fact"), o.get("evidence"), o.get("cause"), o.get("cost"),
                                              o.get("scope"), o.get("action")] for o in retenues]) +
@@ -859,7 +868,7 @@ def render(data, evenements=None, couts=None, permissions=None):
     libelles = {"finalized": "prête, pas encore livrée", "planned": "prévue", "dropped": "abandonnée"}
     livrees = [c for c in data["capabilities"] if c.get("state") == "delivered"]
     autres = [c for c in data["capabilities"] if c.get("state") != "delivered"]
-    livraison = (f"# Note de livraison — {nom}\n\n"
+    livraison = (f"# {reference('livraison', nom)} — Note de livraison du chantier {nom}\n\n"
                  "## Ce qui est disponible\n\n" + tableau(["Fonction", "Comment s'en servir", "Limites", "Prérequis"],
                                                           [[c.get("name"), c.get("usage"), c.get("limits"), c.get("prerequisites")]
                                                            for c in livrees]) +
@@ -962,13 +971,14 @@ def note_livraison(data):
     if note["next"]:
         section("Et ensuite", "<ul>" + "".join(f"<li>{t(n)}</li>" for n in note["next"] if n) + "</ul>")
 
-    meta = "".join(f"<li>{v}</li>" for v in (t(note.get("date")),
+    ref = t(reference("livraison", data["name"]))
+    meta = f'<li class="ref">Réf. <code>{ref}</code></li>' + "".join(f"<li>{v}</li>" for v in (t(note.get("date")),
                                              f"Pour : {t(data['audience'])}" if data.get("audience") else "") if v)
     public = ("" if data.get("audience")
               else '<p class="alerte">Public non renseigné : il se demande au cadrage (audience).</p>')
     sommaire = "".join(f'<li><a href="#{a}">{h(titre)}</a></li>' for titre, a, _ in sections)
     corps = "".join(f'<h2 id="{a}">{h(titre)}</h2>{c}' for titre, a, c in sections)
-    return NOTE_GABARIT.format(titre=t(note.get("title")) or nom, nom=nom, sous_titre=t(note.get("subtitle")),
+    return NOTE_GABARIT.format(titre=t(note.get("title")) or nom, ref=ref, sous_titre=t(note.get("subtitle")),
                                meta=meta, public=public, sommaire=sommaire, corps=corps)
 
 
@@ -977,7 +987,7 @@ NOTE_GABARIT = """<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{nom}</title>
+<title>{ref} — {titre}</title>
 <style>
 :root {{
   --fond: #f6f5f2; --papier: #ffffff; --encre: #1d2330; --doux: #5b6372; --trait: #e3e1dc;
@@ -1011,6 +1021,7 @@ header.couverture {{ margin: 32px 0 28px; padding: 40px 40px 32px; border-radius
 .couverture .sous-titre:empty {{ display: none; }}
 .couverture .meta {{ display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 14px; }}
 .couverture .meta li {{ padding: 4px 12px; border-radius: 999px; background: rgba(255,255,255,.16); }}
+.couverture .meta .ref code {{ font: 600 13.5px/1 ui-monospace, "Cascadia Mono", Consolas, monospace; user-select: all; }}
 .alerte {{ margin: 16px 0 0; padding: 8px 12px; border-radius: 8px; background: rgba(0,0,0,.25); font-size: 14px; }}
 nav.sommaire {{ margin: 0 0 32px; padding: 20px 24px; background: var(--papier); border: 1px solid var(--trait); border-radius: 14px; }}
 nav.sommaire p {{ margin: 0 0 8px; font-size: 13px; letter-spacing: .06em; text-transform: uppercase; color: var(--doux); }}
