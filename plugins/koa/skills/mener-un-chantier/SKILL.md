@@ -61,6 +61,13 @@ indicateur le dit. Ne retouche pas une vue à la main : la suivante l'écraserai
 `committer: true` : KoA committe le registre et `genere/`, sans tour de plus, et ne pousse pas. Pousse avec ton
 prochain envoi de fiches, au plus tard à la clôture ; une réponse sans `commit` veut dire que c'est à toi de committer.
 
+**Chaque livrable se cite par sa référence.** L'humain parle de ces pages dans d'autres discussions et doit pouvoir
+désigner chacune sans ambiguïté : le suivi par le **nom du chantier**, le REX par **`REX-<chantier>`**, la note de
+livraison par **`LIV-<chantier>`** — le générateur les écrit en tête de leur vue. Le titre de tout artefact que tu
+publies commence par cette référence, le nom du chantier écrit en entier : `Suivi <chantier>`, `REX-<chantier> — …`,
+`LIV-<chantier> — …`. Un titre abrégé (« REX c33 — articles et MEP ») ne se retrouve pas. Tes messages à l'humain
+citent la référence avec chaque lien.
+
 ## 1. Ouvrir le dossier et cadrer
 
 Au QG, `docs/chantiers/<chantier>/demande.md` : l'ordre de l'humain, tel quel. Commite-le toi-même sur la branche

@@ -118,6 +118,14 @@ class Livrables(unittest.TestCase):
         registre["capabilities"][0]["state"] = "delivered"
         self.assertIn("| Se connecter | depuis la page d'accueil, avec son adresse |", render(registre)["livraison.md"])
 
+    def test_le_rex_et_la_note_portent_une_reference_citable(self):
+        registre = dict(copy.deepcopy(self.registre), name="c33-ouv004-articles-mep")
+        vues = render(registre)
+        self.assertTrue(vues["rex.md"].startswith("# REX-c33-ouv004-articles-mep — "))
+        self.assertTrue(vues["livraison.md"].startswith("# LIV-c33-ouv004-articles-mep — "))
+        self.assertIn('Réf. <code>LIV-c33-ouv004-articles-mep</code>', vues["livraison.html"])
+        self.assertIn("<title>LIV-c33-ouv004-articles-mep — ", vues["livraison.html"])
+
     def test_pas_verifie_absent_ne_se_lit_pas_vide(self):
         self.assertIn("| M2 | Non renseigné |", render(self.registre)["bilan.md"])
 
