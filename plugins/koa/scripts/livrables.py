@@ -167,6 +167,9 @@ def signaux(data):
     actualisation, comme il dit déjà une mission sans « Prévu »."""
     actives = [m for m in data["missions"] if m.get("state") != "abandonnée"]
     dits = []
+    sans_texte = sum(1 for d in data["decisions"] if not str(d.get("decision") or "").strip())
+    if sans_texte:
+        dits.append(f"{sans_texte} décision(s) sans texte (clé « decision ») : elles ne s'affichent ni au suivi ni au bilan.")
     if data.get("closed"):
         return dits
     if data.get("delivery") is None:
@@ -458,10 +461,16 @@ def temps_d_attente(attentes, borne):
     return total
 
 
+def source_attente(a):
+    """Le numéro du message, ou la source du Journal : une attente lue au Journal n'a pas de numéro, et « (n°) » vide
+    s'affichait à sa place au suivi du c33."""
+    return a.get("source") or f"n°{a['n']}"
+
+
 def ligne_attente(a, borne):
     fin = heure(a["fin"]) if a["fin"] else "en cours"
     return [a["qui"], a["mission"] or "—", a["cause"], heure(a["debut"]), fin, duree(a["debut"], a["fin"] or borne),
-            a.get("source") or f"n°{a['n']}"]
+            source_attente(a)]
 
 
 def section_attentes(attentes, borne, journal, permissions=True, anciennes=()):
@@ -722,22 +731,31 @@ def lignes_attente(faits, attentes, depart=None):
     depuis = "depuis le premier départ" if depart and debut >= depart else "depuis le cadrage" if depart else "depuis le premier fait"
     part = f" ({round(100 * attendu / etendue)} % des {duree_minutes(etendue)} {depuis})" if etendue else ""
     permissions = sum(1 for a in attentes if a["cause"] == "permission")
-    # Ce qui attend avant le premier départ appartient au cadrage et au tour de table, où l'humain est là exprès. Après,
-    # le chantier s'exécute sans lui : chaque minute de cette ligne est un geste que l'audit n'a pas posé.
-    apres = [dict(a, debut=max(a["debut"], depart)) for a in attentes if depart and (a["fin"] or borne) > depart]
     lignes = [
         ["Attente de l'humain (au moins un agent arrêté)", duree_minutes(attendu) + part],
         ["Attentes de l'humain : permissions / décisions", f"{permissions} / {len(attentes) - permissions}"],
     ]
     if depart:
-        lignes.append(["Attente de l'humain après le lancement (cible : 0)", duree_minutes(temps_d_attente(apres, borne))])
+        lignes.append(["Attente de l'humain après le lancement (cible : 0)", duree_minutes(attente_apres_lancement(attentes, depart, borne))])
     return lignes
+
+
+def attente_apres_lancement(attentes, depart, borne):
+    """Ce qui attend avant le premier départ appartient au cadrage et au tour de table, où l'humain est là exprès. Après,
+    le chantier s'exécute sans lui : chaque minute est un geste que l'audit n'a pas posé. None sans départ."""
+    if not depart:
+        return None
+    return temps_d_attente([dict(a, debut=max(a["debut"], depart)) for a in attentes if (a["fin"] or borne) > depart], borne)
 
 
 def mesures(missions, suivi, faits, couts=None, attentes=()):
     """Ce qui se compare d'un chantier à l'autre ; sans journal, rien n'est mesuré, et c'est dit."""
     if faits is None:
         return "Pas mesuré : la génération n'a pas reçu le journal de la Cantina.\n"
+    return tableau(["Mesure", "Valeur"], lignes_mesures(missions, suivi, faits, couts, attentes))
+
+
+def lignes_mesures(missions, suivi, faits, couts=None, attentes=()):
     jalons = [m for m in missions if m["id"].startswith("I")]
     debuts = [s["debut"] for s in suivi.values() if s["debut"]]
     fins = [s["fin"] for s in suivi.values() if s["fin"]]
@@ -752,7 +770,7 @@ def mesures(missions, suivi, faits, couts=None, attentes=()):
         *lignes_cout_total(couts),
         *ligne_niveaux(missions, couts),
     ]
-    return tableau(["Mesure", "Valeur"], lignes)
+    return lignes
 
 
 def section_illisibles(suivi):
@@ -877,6 +895,7 @@ def render(data, evenements=None, couts=None, permissions=None):
                                                           for c in autres]))
     return {"plan.md": plan, "bilan.md": bilan, "rex.md": rex, "livraison.md": livraison,
             "livraison.html": note_livraison(data),
+            "rex.html": page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes),
             "suivi.html": page_suivi(data, missions, suivi, journal, borne, couts, attentes, anciennes)}
 
 
@@ -1088,6 +1107,165 @@ figcaption .num {{ font-weight: 650; color: var(--encre); margin-right: 6px; }}
 </body>
 </html>
 """
+
+
+# --- Le motif des pages techniques --------------------------------------------------------------------------------
+# Suivi, REX et compte rendu d'étude n'avaient ni la même palette, ni les mêmes polices, ni le même ordre ; le REX n'avait
+# même pas de page, l'orchestrateur l'improvisait depuis rex.md, en un tableau de sept colonnes. Un seul motif depuis le
+# 11/12/2026, sombre et doré : celui du compte rendu d'étude ETU-011-1, que l'humain a préféré à toute version claire.
+# Toujours dans cet ordre : bande de référence, alerte s'il y a lieu, en-tête, bandeau de chiffres, sommaire, sections
+# numérotées, pied. Des cartes pour ce qui se discute (O1, P1…), des tableaux pour ce qui se compte. La note de
+# livraison, écrite pour le métier, garde sa propre forme.
+
+POLICES_TECH = ('<link rel="preconnect" href="https://fonts.googleapis.com">\n'
+                '<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800'
+                '&amp;family=Source+Sans+3:wght@400;600&amp;family=JetBrains+Mono:wght@500;600&amp;display=swap">')
+
+# Sombre seulement : une version claire a été montrée, et refusée. Les couleurs d'état sont adoucies pour ce fond.
+STYLE_TECH = """:root {
+  --bg: #12161d; --surface: #1a1f28; --fg: #e6e9ef; --muted: #9aa4b4; --rule: #2c3340; --rule-fort: #3a4252;
+  --accent: #e0a050; --accent-clair: #f0bd78; --accent-soft: #2a2418;
+  --ok: #8cc9a0; --ok-bg: #1d3226; --run: #e0a050; --run-bg: #3a2c18; --hot: #f0a090; --hot-bg: #3a211c;
+  --todo: #aab6c0; --todo-bg: #262e33;
+  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --body: "Source Sans 3", "Segoe UI", Roboto, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Menlo, Consolas, monospace;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15.5px; line-height: 1.55; }
+a { color: var(--accent); } a:hover { color: var(--accent-clair); }
+.page { max-width: 1180px; margin: 0 auto; padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 28px; }
+.page > * { min-width: 0; }
+.bande, .fraicheur { display: flex; flex-wrap: wrap; gap: 8px 18px; align-items: center; background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 14px; font-family: var(--mono); font-size: 13px; }
+.bande b, .fraicheur b { font-weight: 600; }
+.fraicheur .note { margin: 0; }
+.fraicheur.vieille { border-color: var(--run); }
+.bande.attend, .fraicheur.attend { background: var(--hot-bg); border-color: var(--hot); color: var(--hot); }
+.bande.question { background: var(--run-bg); border-color: var(--run); color: var(--accent-clair); }
+.bande.attend a, .bande.question a { color: inherit; }
+.freres { margin-left: auto; color: var(--muted); }
+.ref { font: 600 13px/1 var(--mono); background: var(--fg); color: var(--bg); padding: 6px 10px; border-radius: 4px; user-select: all; white-space: nowrap; }
+.id { font: 600 12.5px/1 var(--mono); background: var(--fg); color: var(--bg); padding: 5px 8px; border-radius: 4px; white-space: nowrap; }
+.tk { font: 600 12px/1 var(--mono); border: 1px solid var(--rule-fort); color: var(--fg); padding: 4px 7px; border-radius: 4px; text-decoration: none; white-space: nowrap; }
+header { display: grid; gap: 10px; border-bottom: 3px solid var(--accent); padding-bottom: 20px; }
+.eyebrow { font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+h1 { font-family: var(--display); font-weight: 800; font-size: clamp(24px, 4vw, 38px); line-height: 1.15; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }
+h2 { font-family: var(--display); font-weight: 700; font-size: 22px; line-height: 1.2; margin: 0 0 12px; }
+h2 .no { font-family: var(--mono); font-size: 14px; font-weight: 600; color: var(--accent); margin-right: 10px; }
+h3 { font-family: var(--display); font-weight: 700; font-size: 16px; line-height: 1.35; margin: 0 0 10px; }
+.chapeau { margin: 0; max-width: 78ch; font-size: 16.5px; color: var(--muted); }
+.meta { color: var(--muted); font-size: 13.5px; max-width: 80ch; margin: 0; overflow-wrap: anywhere; }
+.meta b { color: var(--fg); font-weight: 600; }
+.cadrage { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 4px 16px; margin: 0; max-width: 110ch; font-size: 14.5px; }
+.cadrage dt, .lignes dt, .lbl { font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); padding-top: 3px; }
+.cadrage dd, .lignes dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.bandeau { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }
+.kpi { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 12px 14px; display: grid; gap: 2px; align-content: start; }
+.kpi > b { font-family: var(--display); font-weight: 800; font-size: 28px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.kpi > b.ok { color: var(--ok); } .kpi > b.run { color: var(--run); } .kpi > b.hot { color: var(--hot); }
+.kpi span { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.kpi small { color: var(--muted); font-size: 12px; }
+.sommaire { display: flex; flex-wrap: wrap; gap: 6px 20px; font-family: var(--mono); font-size: 13px; border-top: 1px solid var(--rule); border-bottom: 1px solid var(--rule); padding: 10px 0; }
+section { min-width: 0; }
+section > .meta { margin-top: 8px; }
+.cadre { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 16px; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+table { border-collapse: collapse; width: 100%; min-width: 860px; font-size: 14px; }
+table.serre { min-width: 640px; }
+th, td { text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid var(--rule); }
+thead th { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; white-space: nowrap; }
+tbody tr:last-child td { border-bottom: 0; }
+tr.total td { font-weight: 600; }
+.mono { font-family: var(--mono); font-size: 12.5px; }
+.num { font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.duree.ok { color: var(--ok); } .duree.hot { color: var(--hot); }
+.note { color: var(--muted); font-size: 12.5px; margin-top: 2px; }
+td details { margin-top: 4px; font-size: 12.5px; color: var(--muted); }
+details summary { cursor: pointer; }
+td details ul { margin: 4px 0 0; padding-left: 18px; }
+.pill { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+.pill.ok { color: var(--ok); background: var(--ok-bg); } .pill.run { color: var(--run); background: var(--run-bg); }
+.pill.hot { color: var(--hot); background: var(--hot-bg); } .pill.todo, .pill.off { color: var(--todo); background: var(--todo-bg); }
+.cartes { display: grid; gap: 12px; }
+.carte { background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; padding: 16px 18px; display: grid; gap: 10px; min-width: 0; }
+.carte-tete { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.carte-tete h3 { flex: 1 1 320px; margin: 0; font-size: 17px; }
+.lignes { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 14.5px; }
+.lignes .fort { font-weight: 600; } .lignes .attendu { color: var(--accent-clair); font-weight: 600; } .lignes .regle { color: var(--ok); }
+.lignes .preuve { font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.tickets { display: flex; flex-wrap: wrap; gap: 6px; }
+.replis { background: var(--surface); border: 1px dashed var(--rule-fort); border-radius: 8px; padding: 12px 18px; }
+.replis > summary { color: var(--accent); font-size: 14px; }
+.replis[open] > summary { margin-bottom: 12px; }
+.colonnes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 16px; }
+.colonnes ul, .bloc ul { margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 14px; }
+.colonnes li, .bloc li { min-width: 0; overflow-wrap: anywhere; }
+.bloc { background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 16px; min-width: 0; display: grid; gap: 8px; align-content: start; }
+.bloc h3 { margin: 0; }
+.bloc.alerte { border-color: var(--hot); }
+.bloc details summary { color: var(--accent); font-size: 13.5px; }
+.bloc details ul { margin-top: 6px; }
+.ecrans { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 12px; }
+.ecrans figure { margin: 0; display: grid; gap: 6px; }
+.ecrans img { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
+.ecrans figcaption { font-size: 13.5px; color: var(--muted); }
+.pied { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; border-top: 1px solid var(--rule); padding-top: 14px; font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+@media (max-width: 640px) { .lignes, .cadrage { grid-template-columns: 1fr; } .freres { margin-left: 0; } }
+"""
+
+
+def compte(n, mot, mots=None):
+    """« 1 action », « 2 actions » : un « (s) » se lit comme un formulaire, pas comme une page."""
+    return f"{n} {mot if n == 1 else mots or mot + 's'}"
+
+
+def kpi(libelle, valeur, detail="", ton=""):
+    """Une case du bandeau de chiffres ; les textes arrivent échappés."""
+    classe = f' class="{ton}"' if ton else ""
+    return f'<div class="kpi"><span>{libelle}</span><b{classe}>{valeur}</b>' + (f"<small>{detail}</small>" if detail else "") + "</div>"
+
+
+def pilule(texte, ton="todo"):
+    return f'<span class="pill {ton}">{h(texte)}</span>' if texte else ""
+
+
+def sections_numerotees(entrees):
+    """[(ancre, titre, corps)] → (sommaire, sections). Une section sans corps n'existe pas, et ne laisse pas de trou dans
+    la numérotation : « 03 » désigne la même chose dans le sommaire et dans la page."""
+    presentes = [e for e in entrees if e[2]]
+    sommaire = "".join(f'<a href="#{a}">{i:02d} {t}</a>' for i, (a, t, _) in enumerate(presentes, 1))
+    corps = "".join(f'<section id="{a}"><h2><span class="no">{i:02d}</span>{t}</h2>{c}</section>'
+                    for i, (a, t, c) in enumerate(presentes, 1))
+    return f'<nav class="sommaire" aria-label="Sommaire">{sommaire}</nav>', corps
+
+
+def url_publiee(valeur):
+    """Une adresse de publication tenue au registre, ou None : rien d'autre qu'un lien https ne devient un lien."""
+    return valeur.strip() if isinstance(valeur, str) and valeur.strip().startswith("https://") else None
+
+
+def freres(liens):
+    """Les autres livrables, cités par leur référence ; un lien quand le registre connaît leur adresse."""
+    cites = [f'<a href="{h(url)}">{h(ref)}</a>' if url else f"<b>{h(ref)}</b>" for ref, url in liens]
+    return f'<span class="freres">Voir aussi {" · ".join(cites)}</span>' if cites else ""
+
+
+def carte(ident, titre, pilules, lignes):
+    """Un point qui se discute : son identifiant, son titre, ses pastilles, puis une ligne par rubrique renseignée.
+    `lignes` : (rubrique, contenu déjà échappé, classe) ; une rubrique vide n'apparaît pas."""
+    rubriques = "".join(f"<dt>{r}</dt><dd" + (f' class="{c}"' if c else "") + f">{v}</dd>" for r, v, c in lignes if v)
+    return (f'<article class="carte" id="{h(ident)}"><div class="carte-tete"><span class="id">{h(ident)}</span><h3>{titre}</h3>'
+            + "".join(p for p in pilules if p) + "</div>" + (f'<dl class="lignes">{rubriques}</dl>' if rubriques else "") + "</article>")
+
+
+def pied(ref, *mentions):
+    return f'<footer class="pied"><span class="ref">{h(ref)}</span>' + "".join(f"<span>{m}</span>" for m in mentions if m) + "</footer>"
+
+
+def page_tech(titre, corps, script=""):
+    return ('<!doctype html>\n<html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">\n'
+            f"<title>{titre}</title>\n{POLICES_TECH}\n<style>\n{STYLE_TECH}</style></head><body>\n"
+            f'<div class="page">\n{corps}\n</div>\n{script}</body></html>\n')
 
 
 # --- La page de suivi ---------------------------------------------------------------------------------------------
@@ -1316,9 +1494,12 @@ def couts_suivi(missions, couts):
     par_mission = couts["Missions"]
     connues = [m["id"] for m in missions]
     par_id = {m["id"]: m for m in missions}
-    ids = connues + sorted(i for i in par_mission if i not in connues)
+    # Les missions que ce registre ne porte pas tiennent en une ligne : au c33, C31…, ETU-009-1 et H0612-… — un chantier
+    # voisin à la même table — remplissaient le tableau d'un chantier qui n'était pas le leur. Leur détail reste à plan.md.
+    etrangeres = sorted(i for i in par_mission if i not in connues)
     corps = []
-    for libelle, cout, classe in ([(i, par_mission.get(i), "") for i in ids] +
+    for libelle, cout, classe in ([(i, par_mission.get(i), "") for i in connues] +
+                                  ([("hors du plan", cumul([par_mission[i] for i in etrangeres]), "")] if etrangeres else []) +
                                   [("hors mission", couts.get("HorsMission") or {}, ' class="total"'),
                                    ("total", couts.get("Total") or {}, ' class="total"')]):
         cellules = ([valeurs(cout, "Modeles"), valeurs(cout, "Efforts"), str(cout.get("Tours", 0)), jetons(cout.get("CacheLu", 0)),
@@ -1328,6 +1509,9 @@ def couts_suivi(missions, couts):
     note = ("Les totaux sont exacts. L'attribution est approchée : un tour compte pour la mission du dernier message que son "
             "agent a envoyé ou reçu. « hors mission » : prise de poste, coordination, finalisation et clôture. « Visé » : le modèle "
             "et l'effort que le plan choisissait ; « écart » quand la mission a tourné à un autre niveau.")
+    if etrangeres:
+        note += (f" « hors du plan » : {h(', '.join(etrangeres))}, des missions que ce registre ne porte pas — le plus souvent "
+                 "d'un autre chantier à la même table ; le détail est à plan.md.")
     if couts.get("NonMesures"):
         note += f" Transcript non lu, ces chiffres sont donc des minimums : {h(couts['NonMesures'])}."
     return ('<div class="cadre"><table class="serre"><thead><tr><th>Mission</th><th>Modèle</th><th>Effort</th><th>Tours</th>'
@@ -1335,25 +1519,68 @@ def couts_suivi(missions, couts):
             f'</tbody></table></div><p class="meta">{note}</p>')
 
 
-def indicateur_fraicheur(borne, journal, premier_depart):
+def cumul(couts):
+    """Plusieurs portées de coût en une : les sommes, et les modèles et efforts rencontrés."""
+    somme = {cle: sum(c.get(cle, 0) or 0 for c in couts) for cle in ("Tours", "CacheLu", "CacheCree", "Sortie")}
+    return dict(somme, Modeles=sorted({str(m) for c in couts for m in c.get("Modeles") or []}),
+                Efforts=sorted({str(e) for c in couts for e in c.get("Efforts") or []}))
+
+
+def freres_du_chantier(data, sauf):
+    """Les autres livrables du chantier : le suivi toujours, le REX une fois clos, la note s'il livre."""
+    nom = data["name"]
+    liens = [(nom, url_publiee(data.get("suivi_url")), "suivi"),
+             (reference("rex", nom), url_publiee(data.get("rex_url")), "rex") if data.get("closed") else None,
+             (reference("livraison", nom), url_publiee(data.get("livraison_url")), "livraison") if data.get("delivery") else None]
+    return freres([(ref, url) for ref, url, cle in filter(None, liens) if cle != sauf])
+
+
+def indicateur_fraicheur(borne, journal, premier_depart, tete="", fin=""):
     """Tout en haut : de quand date ce que la page montre, et depuis combien de temps — demandé le 08/11/2026.
 
     L'heure est celle du dernier fait reçu de la Cantina, la seule que porte la génération : une heure de génération
     changerait les octets à chaque actualisation. « Il y a … » se calcule donc dans le navigateur ; sans script, l'heure
     seule reste lisible. Au-delà de 30 min, le bandeau change de couleur."""
     if not journal or borne is None:
-        return ('<div class="fraicheur"><span><b>Mise à jour</b> : pas mesurée, aucun fait de la Cantina reçu</span>'
-                '<span class="note">la page ne bouge qu’à l’actualisation</span></div>')
+        return (f'<div class="fraicheur">{tete}<span><b>Mise à jour</b> : pas mesurée, aucun fait de la Cantina reçu</span>'
+                f'<span class="note">la page ne bouge qu’à l’actualisation</span>{fin}</div>')
     iso = f"{borne:%Y-%m-%dT%H:%M}"
     depart = (f'<span><b>Chantier parti</b> : {heure(premier_depart)} '
               f'<span data-depuis="{premier_depart:%Y-%m-%dT%H:%M}" data-prefixe="· depuis "></span></span>') if premier_depart else ""
-    return (f'<div class="fraicheur" data-maj="{iso}"><span><b>Mise à jour</b> : {heure(borne)} '
+    return (f'<div class="fraicheur" data-maj="{iso}">{tete}<span><b>Mise à jour</b> : {heure(borne)} '
             f'<span data-depuis="{iso}" data-prefixe="· il y a "></span></span>{depart}'
-            '<span class="note">au dernier fait reçu de la Cantina ; la page ne bouge qu’à l’actualisation</span></div>')
+            f'<span class="note">au dernier fait reçu de la Cantina ; la page ne bouge qu’à l’actualisation</span>{fin}</div>')
 
 
 def puces(items, vide):
     return "".join(f"<li>{x}</li>" for x in items) or f"<li>{vide}</li>"
+
+
+# Au c33, quarante points de suivi s'empilaient sous les décisions : les premiers se lisent, la suite se déplie.
+VISIBLES = 8
+
+
+def liste_repliee(items, vide):
+    if len(items) <= VISIBLES:
+        return f"<ul>{puces(items, vide)}</ul>"
+    return (f"<ul>{puces(items[:VISIBLES], vide)}</ul><details><summary>Voir les {len(items) - VISIBLES} autres</summary>"
+            f"<ul>{puces(items[VISIBLES:], vide)}</ul></details>")
+
+
+def etat_risque(statut, clos):
+    """L'état d'un risque en pastille. Chantier clos, un risque encore « ouvert » se dit tel : resté ouvert à la clôture,
+    pas menaçant — au c33, livré, les six risques s'affichaient « ouvert » comme au premier jour."""
+    texte = str(statut or "").strip()
+    bas = texte.lower()
+    if not texte:
+        return "—"
+    if "ouvert" in bas:
+        return pilule("ouvert à la clôture", "todo") if clos else pilule(texte, "run")
+    if any(mot in bas for mot in ("survenu", "arrivé", "avéré", "réalisé")):
+        return pilule(texte, "hot")
+    if any(mot in bas for mot in ("clos", "levé", "écarté", "évité", "maîtrisé", "fermé")):
+        return pilule(texte, "ok")
+    return pilule(texte, "todo")
 
 
 def attente_suivi(attentes, borne, journal, premier, anciennes=()):
@@ -1367,7 +1594,7 @@ def attente_suivi(attentes, borne, journal, premier, anciennes=()):
     part = f"{round(100 * attendu / etendue)} % du chantier" if etendue else "rien à rapporter"
     items = puces([f"<b>{h(a['qui'])}</b> · {h(a['cause'])}{' · ' + h(a['mission']) if a['mission'] else ''} · "
                    f"{h(heure(a['debut']))} → {h(heure(a['fin'])) if a['fin'] else 'en cours'} · "
-                   f"{h(duree(a['debut'], a['fin'] or borne))} <span class=\"mono\">(n°{h(a['n'])})</span>"
+                   f"{h(duree(a['debut'], a['fin'] or borne))} <span class=\"mono\">({h(source_attente(a))})</span>"
                    for a in attentes], "Personne n'a attendu l'humain.")
     if anciennes:
         items += f'<li class="note">{h(mot_anciennes(anciennes))}</li>'
@@ -1377,6 +1604,99 @@ def attente_suivi(attentes, borne, journal, premier, anciennes=()):
         qui = ", ".join(f"@{a['qui']} ({a['cause']}, depuis {heure(a['debut'])})" for a in ouvertes)
         alerte = f'<div class="fraicheur attend"><span><b>L’équipe t’attend</b> : {h(qui)}</span></div>'
     return duree_minutes(attendu), part, items, alerte
+
+
+# --- La page du REX -------------------------------------------------------------------------------------------------
+# Le REX n'avait que rex.md : l'orchestrateur en faisait une page à la main, chaque fois différente, autour d'un tableau
+# de sept colonnes illisible. Ici, ce qui se fait en premier — les actions — puis chaque observation en carte, citable
+# (« REX-<chantier> / O8 »), puis ce qui se mesure.
+
+def chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons):
+    debuts = [s["debut"] for s in suivi.values() if s["debut"]]
+    fins = [s["fin"] for s in suivi.values() if s["fin"]]
+    actions = sum(1 for o in retenues if o.get("action"))
+    cases = [kpi("Observations", len(retenues), compte(len(doublons), "doublon écarté", "doublons écartés") if doublons
+                 else compte(actions, "action"))]
+    if faits is None:
+        return cases + [kpi("Mesures", "pas mesurées", "aucun fait de la Cantina reçu")]
+    apres = attente_apres_lancement(attentes, min(debuts) if debuts else None, borne)
+    cases += [
+        kpi("Attente après lancement", duree_minutes(apres) if apres is not None else "—", "cible : 0",
+            "" if apres is None else "hot" if apres else "ok"),
+        kpi("Premier départ → fin", h(duree(min(debuts), max(fins))) if debuts and fins else "—"),
+        kpi("Revues refusées", sum(s["refus"] for s in suivi.values()), f"sur {len(missions)} missions"),
+        kpi("Blocages", sum(len(s["blocages"]) for s in suivi.values())),
+    ]
+    total = (couts or {}).get("Total") or {}
+    if total.get("Tours"):
+        part = round(100 * ((couts.get("HorsMission") or {}).get("Tours", 0)) / total["Tours"])
+        cases.append(kpi("Tours hors mission", f"{part} %", f"sur {total['Tours']}"))
+    return cases
+
+
+def attentes_rex(attentes, borne, journal, permissions, anciennes):
+    if not journal:
+        return '<p class="meta">Pas mesuré : la génération n\'a pas reçu le journal de la Cantina.</p>'
+    notes = []
+    if permissions is None:
+        notes.append("Les demandes de permission du Journal de KoA n'ont pas été reçues : seules comptent celles que la table a dites.")
+    if anciennes:
+        notes.append(mot_anciennes(anciennes))
+    if not attentes:
+        return "".join(f'<p class="meta">{h(n)}</p>' for n in ["Aucune : personne n'a attendu l'humain.", *notes])
+    lignes = []
+    for a in attentes:
+        qui, mission, cause, debut, fin, duree_a, source = ligne_attente(a, borne)
+        fin = h(fin) if a["fin"] else pilule("en cours", "hot")
+        lignes.append(f'<tr><td class="mono">@{h(qui)}</td><td class="mono">{h(mission)}</td><td>{h(cause)}</td>'
+                      f'<td class="num">{h(debut)}</td><td class="num">{fin}</td><td class="num">{h(duree_a)}</td>'
+                      f'<td class="note">{h(source)}</td></tr>')
+    notes.append("Une permission se pose au tour de table, éprouvée à blanc ; une décision prévisible se met au mandat. Chaque "
+                  "attente après le lancement appelle une observation.")
+    return ('<div class="cadre"><table class="serre"><thead><tr><th>Qui</th><th>Mission</th><th>Cause</th><th>Début</th>'
+            '<th>Fin</th><th>Durée</th><th>Source</th></tr></thead><tbody>' + "".join(lignes) + "</tbody></table></div>"
+            + "".join(f'<p class="meta">{h(n)}</p>' for n in notes))
+
+
+def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes):
+    nom = data["name"]
+    ref = reference("rex", nom)
+    retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
+    doublons = [o for o in data["observations"] if o.get("duplicate_of")]
+    avec_action = [o for o in retenues if o.get("action")]
+    actions = ('<div class="cadre"><table class="serre"><thead><tr><th>Obs.</th><th>Action</th><th>Portée</th></tr></thead><tbody>'
+               + "".join(f'<tr><td><a class="id" href="#{h(o.get("id"))}">{h(o.get("id"))}</a></td><td>{h(o["action"])}</td>'
+                         f'<td>{pilule(o.get("scope"))}</td></tr>' for o in avec_action) + "</tbody></table></div>"
+               if avec_action else '<p class="meta">Aucune action au registre.</p>')
+    cartes = "".join(carte(o.get("id") or "O?", h(o.get("fact")) or NON_RENSEIGNE,
+                           [pilule(o.get("scope")), pilule(o.get("cost"), "run")],
+                           [("Cause", h(o.get("cause")), ""), ("Action", h(o.get("action")), "fort"),
+                            ("Preuve", h(o.get("evidence")), "preuve")]) for o in retenues)
+    if doublons:
+        cartes += ('<p class="meta">Doublons écartés : ' + ", ".join(f"{h(o.get('id'))} (de {h(o['duplicate_of'])})" for o in doublons)
+                   + ".</p>")
+    observations = ((f'<p class="meta">Dans l\'ordre du registre, la plus coûteuse en tête. Dans une remarque, citez le REX et '
+                     f'l\'observation : « {h(ref)} / {h(retenues[0].get("id") or "O1")} ».</p><div class="cartes">{cartes}</div>')
+                    if retenues else '<p class="meta">Aucune observation au registre : le chantier n\'est pas encore clos.</p>')
+    mesures_rex = ('<p class="meta">Pas mesuré : la génération n\'a pas reçu le journal de la Cantina.</p>' if faits is None else
+                   '<div class="cadre"><table class="serre"><thead><tr><th>Mesure</th><th>Valeur</th></tr></thead><tbody>'
+                   + "".join(f'<tr><td>{h(m)}</td><td class="mono">{h(v)}</td></tr>'
+                             for m, v in lignes_mesures(missions, suivi, faits, couts, attentes)) + "</tbody></table></div>")
+    sommaire, sections = sections_numerotees([
+        ("actions", "Actions à porter", actions),
+        ("observations", "Observations", observations),
+        ("attentes", "Attentes de l’humain", attentes_rex(attentes, borne, faits is not None, permissions, anciennes)),
+        ("mesures", "Mesures", mesures_rex),
+    ])
+    etat = "chantier clos" if data.get("closed") else "chantier en cours, REX provisoire"
+    bande = (f'<div class="bande"><span class="ref">{h(ref)}</span><span>Retour d’expérience</span>'
+             f'<span class="note">{etat}{" · dernier fait " + h(heure(borne)) if borne else ""}</span>{freres_du_chantier(data, "rex")}</div>')
+    chapeau = f'<p class="chapeau">{h(data["rex_summary"])}</p>' if data.get("rex_summary") else ""
+    entete = (f'<header><div class="eyebrow">Retour d’expérience · {compte(len(retenues), "observation")}, {compte(len(avec_action), "action")}'
+              f'</div><h1>{h(nom)}</h1>{chapeau}</header>')
+    bandeau = '<div class="bandeau">' + "".join(chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons)) + "</div>"
+    return page_tech(f"{h(ref)} — Retour d’expérience", bande + entete + bandeau + sommaire + sections +
+                     pied(ref, "Retour d’expérience", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
 
 # La page de fin (épic 228 de KoA) : les livrables de fin n'étaient que des .md au QG, qu'il fallait cloner pour les lire.
@@ -1463,9 +1783,12 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
         partie = any(r["s"]["debut"] for r in restantes if r["m"].get("wave") == premiere)
         phase = f"Vague {premiere} {'en cours' if partie else 'à venir'}"
 
-    lignes = []
+    colonnes = ("<th>Id</th><th>Résultat attendu</th><th>Pour</th><th>Relu par</th><th>Dépend de</th><th>Durée prévue</th>"
+                "<th>Début / fin</th><th>Durée réelle</th><th>État</th>")
+    # Une table par vague, sous son titre : la ligne de vague à colspan se perdait dans une table de quarante lignes.
+    tables = []
     for v in sorted({r["m"].get("wave") for r in rangs}, key=lambda w: (0, w) if isinstance(w, int) else (1, str(w))):
-        lignes.append(f'<tr class="vague"><th colspan="9">{h(vagues.get(str(v)) or f"Vague {v}")}</th></tr>')
+        lignes = []
         for r in [r for r in rangs if r["m"].get("wave") == v]:
             m, s = r["m"], r["s"]
             criteres = "".join(f"<li>{h(c)}</li>" for c in (m.get("criteria") or []))
@@ -1487,6 +1810,9 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
                 f'<td class="mono">{h(m.get("depends_on")) or "—"}</td>'
                 f'<td class="num">{duree_minutes(r["prevu"])}</td><td class="num">{h(debut)}<br>{h(fin)}</td>'
                 f'<td class="num">{mesure}</td><td><span class="pill {r["cls"]}">{h(r["lib"])}</span></td></tr>')
+        tables.append(f'<h3 class="vague">{h(vagues.get(str(v)) or f"Vague {v}")}</h3>'
+                      f'<div class="cadre"><table><thead><tr>{colonnes}</tr></thead><tbody>\n' + "\n".join(lignes) +
+                      "\n</tbody></table></div>")
 
     blocs = [b for s in suivi.values() for b in s["blocages"]]
     if not journal:
@@ -1498,79 +1824,59 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
                     for r in rangs if r["m"]["id"].startswith("I")], "Aucun jalon d'intégration au plan.")
     equipe = data.get("team")
     equipe = puces([h(x) for x in equipe] if isinstance(equipe, list) else [h(equipe)] if equipe else [], "Non renseignée.")
-    decisions = puces([f"{h(d.get('decision'))}<div class=\"note\">{h(d.get('reason'))}</div>" for d in data["decisions"]], "Aucune.")
-    a_suivre = puces([h(x) for x in data["follow_up"]], "Rien pour l'instant.")
+    # Une décision sans texte ne se rend pas : au c33, cinq puces vides fermaient la liste. Le registre le signale (signaux).
+    decisions = puces([h(d["decision"]) + (f'<div class="note">{h(d.get("reason"))}</div>' if d.get("reason") else "")
+                       for d in data["decisions"] if d.get("decision")], "Aucune.")
+    a_suivre = liste_repliee([h(x) for x in data["follow_up"] if str(x).strip()], "Rien pour l'instant.")
+    clos = bool(data.get("closed"))
     risques = ('<div class="cadre"><table class="serre"><thead><tr><th>Risque</th><th>Ce qui le montrerait</th><th>État</th>'
-               "</tr></thead><tbody>" + "".join(f"<tr><td>{h(x.get('risk'))}</td><td>{h(x.get('signal'))}</td><td>{h(x.get('status'))}</td></tr>"
-                                                 for x in data["risks"]) + "</tbody></table></div>") if data["risks"] else '<p class="meta">Aucun.</p>'
+               "</tr></thead><tbody>" + "".join(f"<tr><td>{h(x.get('risk'))}</td><td>{h(x.get('signal'))}</td>"
+                                                 f"<td>{etat_risque(x.get('status'), clos)}</td></tr>" for x in data["risks"])
+               + "</tbody></table></div>") if data["risks"] else '<p class="meta">Aucun.</p>'
 
-    meta = f"<b>Résultat attendu</b> : {h(data.get('result')) or NON_RENSEIGNE}<br><b>Fini quand</b> : {h(data.get('done_when')) or NON_RENSEIGNE}"
-    if data.get("out_of_scope"):
-        meta += f"<br><b>Hors périmètre</b> : {h(data['out_of_scope'])}"
+    cadrage = [("Résultat attendu", data.get("result") or NON_RENSEIGNE), ("Fini quand", data.get("done_when") or NON_RENSEIGNE),
+               ("Hors périmètre", data.get("out_of_scope"))]
+    meta = '<dl class="cadrage">' + "".join(f"<dt>{t}</dt><dd>{h(v)}</dd>" for t, v in cadrage if v) + "</dl>"
     premier = min((r["s"]["debut"] for r in rangs if r["s"]["debut"]), default=None)
-    fraicheur = indicateur_fraicheur(borne, journal, premier)
+    nom = data["name"]
+    fraicheur = indicateur_fraicheur(borne, journal, premier, f'<span class="ref">{h(nom)}</span><span>Suivi de chantier</span>',
+                                     freres_du_chantier(data, "suivi"))
     attente, part_attente, attentes_li, attend = attente_suivi(attentes, borne, journal, premier, anciennes)
     sans_date = "" if borne else ('<p class="meta">Aucune mission partie : le Gantt montre l\'enchaînement prévu, '
                                   "sans date réelle.</p>")
+    sommaire, sections = sections_numerotees([
+        ("gantt", "Gantt", gantt_suivi(rangs, vagues, borne, attentes, clos=clos, anciennes=anciennes) + sans_date),
+        ("missions", "Missions", "".join(tables) or '<p class="meta">Aucune mission au plan.</p>'),
+        ("couts", "Coût par mission", couts_suivi(missions, couts)),
+        ("equipe", "Blocages, attentes et équipe",
+         f'<div class="colonnes"><div class="bloc{" alerte" if blocs else ""}"><h3>Blocages</h3><ul>{blocages}</ul></div>'
+         f'<div class="bloc"><h3>Jalons</h3><ul>{jalons}</ul></div><div class="bloc"><h3>Équipe</h3><ul>{equipe}</ul></div></div>'
+         f'<div class="bloc{" alerte" if attend else ""}"><h3>Attentes de l’humain</h3><ul>{attentes_li}</ul></div>'),
+        ("decisions", "Décisions et suivi",
+         f'<div class="colonnes"><div class="bloc"><h3>Décisions</h3><ul>{decisions}</ul></div>'
+         f'<div class="bloc"><h3>Suivi</h3>{a_suivre}</div></div>'),
+        ("risques", "Risques", risques),
+    ])
     return GABARIT_SUIVI.format(
-        titre=h(data["name"]), phase=h(phase), meta=meta, fraicheur=fraicheur, avance=avance, base=h(base),
-        lib_en_cours=libelles_kpi[0], lib_a_venir=libelles_kpi[1],
+        titre=h(nom), polices=POLICES_TECH, style=STYLE_TECH, phase=h(phase), meta=meta, fraicheur=fraicheur, avance=avance,
+        base=h(base), lib_en_cours=libelles_kpi[0], lib_a_venir=libelles_kpi[1],
         fait=compte["fait"], en_cours=compte["en_cours"], a_venir=compte["a_venir"], bloque=compte["bloque"], total=len(rangs),
-        duree_reelle=duree_reelle, gantt=gantt_suivi(rangs, vagues, borne, attentes, clos=bool(data.get("closed")), anciennes=anciennes), attente=attente,
-        part_attente=h(part_attente), attentes=attentes_li, attend=attend, alerte_attente=" alerte" if attend else "", sans_date=sans_date, lignes="\n".join(lignes),
-        couts=couts_suivi(missions, couts), risques=risques, blocages=blocages, jalons=jalons, equipe=equipe,
-        decisions=decisions, suivi=a_suivre, alerte=" alerte" if blocs else "", bilan=bilan_suivi(data))
+        duree_reelle=duree_reelle, attente=attente, part_attente=h(part_attente), attend=attend, bilan=bilan_suivi(data),
+        sommaire=sommaire, sections=sections,
+        pied=pied(nom, "Suivi de chantier", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
 
 GABARIT_SUIVI = """<!doctype html>
 <html lang="fr"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>{titre}</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+{polices}
 <style>
-:root {{
-  --bg: #f5f6f4; --surface: #ffffff; --fg: #1d2421; --muted: #5d6963; --rule: #d9dfdb;
-  --accent: #2f6f5e; --accent-soft: #e2efe9;
-  --ok: #2c7a4b; --ok-bg: #e3f2e8; --run: #8a5a00; --run-bg: #fbefd5; --hot: #b3261e; --hot-bg: #fbe3e1;
-  --todo: #4f5b66; --todo-bg: #e8ecef;
-  --display: "Archivo", "Helvetica Neue", Arial, sans-serif;
-  --body: "IBM Plex Sans", "Segoe UI", Roboto, sans-serif;
-  --mono: "IBM Plex Mono", ui-monospace, Menlo, Consolas, monospace;
-  color-scheme: light;
-}}
-@media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {{
-  --bg: #141917; --surface: #1c2320; --fg: #e4ebe7; --muted: #9aa8a1; --rule: #2e3833;
-  --accent: #7cc4ad; --accent-soft: #20352e;
-  --ok: #7fd19c; --ok-bg: #1d3426; --run: #f0c063; --run-bg: #3a2e14; --hot: #f19a93; --hot-bg: #3d1f1d;
-  --todo: #aab6c0; --todo-bg: #262e33; color-scheme: dark }} }}
-:root[data-theme="dark"] {{
-  --bg: #141917; --surface: #1c2320; --fg: #e4ebe7; --muted: #9aa8a1; --rule: #2e3833;
-  --accent: #7cc4ad; --accent-soft: #20352e;
-  --ok: #7fd19c; --ok-bg: #1d3426; --run: #f0c063; --run-bg: #3a2e14; --hot: #f19a93; --hot-bg: #3d1f1d;
-  --todo: #aab6c0; --todo-bg: #262e33; color-scheme: dark }}
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; background: var(--bg); color: var(--fg); font-family: var(--body); font-size: 15px; line-height: 1.5; }}
-.page {{ max-width: 1180px; margin: 0 auto; padding-block: 28px 56px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); display: grid; gap: 28px; }}
-.page > * {{ min-width: 0; }}
-header {{ display: grid; gap: 6px; }}
-.eyebrow {{ font-family: var(--mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }}
-h1 {{ font-family: var(--display); font-weight: 800; font-size: clamp(24px, 4vw, 38px); line-height: 1.15; margin: 0; text-wrap: balance; overflow-wrap: anywhere; }}
-h2 {{ font-family: var(--display); font-weight: 700; font-size: 19px; margin: 0 0 12px; }}
-.meta {{ color: var(--muted); font-size: 13.5px; max-width: 80ch; margin: 0; overflow-wrap: anywhere; }}
-.meta b {{ color: var(--fg); font-weight: 600; }}
-.fraicheur {{ display: flex; flex-wrap: wrap; gap: 6px 22px; align-items: baseline; font-family: var(--mono); font-size: 13px; background: var(--surface); border: 1px solid var(--rule); border-left: 4px solid var(--accent); border-radius: 4px; padding: 8px 12px; }}
-.fraicheur b {{ font-weight: 600; }} .fraicheur .note {{ margin: 0; }}
-.fraicheur.vieille {{ border-left-color: var(--run); }}
-.fraicheur.attend {{ border-left-color: var(--hot); margin-top: 8px; }}
-.bandeau {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; }}
-.kpi {{ background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 12px 14px; display: grid; gap: 2px; align-content: start; }}
-.kpi > b {{ font-family: var(--display); font-size: 26px; font-variant-numeric: tabular-nums; }}
-.kpi span {{ color: var(--muted); font-size: 12.5px; letter-spacing: .03em; text-transform: uppercase; }}
-.kpi small {{ color: var(--muted); font-size: 11.5px; }}
+{style}
+.colonnes + .bloc {{ margin-top: 16px; }}
+h3.vague {{ margin: 22px 0 8px; font-size: 14.5px; color: var(--accent-clair); }}
+h3.vague:first-of-type {{ margin-top: 0; }}
 .barre {{ height: 6px; border-radius: 3px; background: var(--todo-bg); overflow: hidden; margin-top: 6px; }}
 .barre i {{ display: block; height: 100%; background: var(--accent); }}
-section {{ min-width: 0; }}
-.cadre {{ background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 16px; overflow-x: auto; -webkit-overflow-scrolling: touch; }}
 .gantt {{ --g-nom: clamp(170px, 30%, 320px); min-width: 760px; padding-right: 28px; font-size: 12.5px; }}
 .g-ligne {{ display: grid; grid-template-columns: var(--g-nom) 1fr; align-items: center; min-height: 26px; }}
 .g-nom {{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 12px; color: var(--fg); }}
@@ -1583,7 +1889,7 @@ section {{ min-width: 0; }}
 .g-grille {{ position: absolute; top: 0; bottom: 0; left: var(--g-nom); right: 0; pointer-events: none; }}
 .g-grille i {{ position: absolute; top: 0; bottom: 0; border-left: 1px solid var(--rule); }}
 .g-grille i.g-borne, .g-legende i.g-borne {{ border-left: 2px solid var(--hot); }}
-.g-section {{ font-family: var(--display); font-weight: 700; font-size: 12.5px; padding: 10px 0 2px; border-top: 1px solid var(--rule); position: relative; }}
+.g-section {{ font-family: var(--display); font-weight: 700; font-size: 12.5px; padding: 10px 0 2px; border-top: 1px solid var(--rule); position: relative; color: var(--accent-clair); }}
 .g-grille + .g-section {{ border-top: 0; padding-top: 2px; }}
 .g-barre {{ position: absolute; top: 6px; height: 14px; min-width: 4px; border-radius: 3px; }}
 .g-barre.fait {{ background: var(--ok); }} .g-barre.run {{ background: var(--run); }} .g-barre.hot, .g-barre.attente {{ background: var(--hot); }}
@@ -1594,29 +1900,6 @@ section {{ min-width: 0; }}
 .g-legende span {{ display: inline-flex; align-items: center; gap: 6px; }}
 .g-legende .g-barre {{ position: static; display: inline-block; width: 18px; height: 10px; }}
 .g-legende i.g-borne {{ display: inline-block; height: 12px; }}
-table {{ border-collapse: collapse; width: 100%; min-width: 860px; font-size: 13.5px; }}
-table.serre {{ min-width: 640px; }}
-th, td {{ text-align: left; vertical-align: top; padding: 9px 10px; border-bottom: 1px solid var(--rule); }}
-thead th {{ font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); font-weight: 600; white-space: nowrap; }}
-tbody tr:last-child td {{ border-bottom: 0; }}
-tr.vague th {{ background: var(--accent-soft); color: var(--fg); font-family: var(--display); font-size: 13.5px; letter-spacing: .02em; }}
-tr.total td {{ font-weight: 600; }}
-.mono {{ font-family: var(--mono); font-size: 12.5px; }}
-.num {{ font-family: var(--mono); font-size: 12.5px; font-variant-numeric: tabular-nums; white-space: nowrap; }}
-.duree.ok {{ color: var(--ok); }} .duree.hot {{ color: var(--hot); }}
-.note {{ color: var(--muted); font-size: 12.5px; margin-top: 2px; }}
-details {{ margin-top: 4px; font-size: 12.5px; color: var(--muted); }}
-details summary {{ cursor: pointer; }}
-details ul {{ margin: 4px 0 0; padding-left: 18px; }}
-.pill {{ display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }}
-.pill.ok {{ color: var(--ok); background: var(--ok-bg); }} .pill.run {{ color: var(--run); background: var(--run-bg); }}
-.pill.hot {{ color: var(--hot); background: var(--hot-bg); }} .pill.todo, .pill.off {{ color: var(--todo); background: var(--todo-bg); }}
-.colonnes {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); gap: 16px; }}
-.colonnes ul {{ margin: 0; padding-left: 18px; display: grid; gap: 6px; font-size: 14px; }}
-.colonnes li {{ min-width: 0; overflow-wrap: anywhere; }}
-.bloc {{ background: var(--surface); border: 1px solid var(--rule); border-radius: 6px; padding: 16px; min-width: 0; }}
-.bloc.alerte {{ border-color: var(--hot); }}
-section > .meta {{ margin-top: 8px; }}
 </style></head><body>
 <div class="page">
   {fraicheur}
@@ -1624,7 +1907,7 @@ section > .meta {{ margin-top: 8px; }}
   <header>
     <div class="eyebrow">Chantier · {phase}</div>
     <h1>{titre}</h1>
-    <p class="meta">{meta}</p>
+    {meta}
   </header>
   {bilan}
   <div class="bandeau">
@@ -1636,43 +1919,11 @@ section > .meta {{ margin-top: 8px; }}
     <div class="kpi"><span>Durée réelle, en tout</span><b style="font-size:20px">{duree_reelle}</b><small>missions faites</small></div>
     <div class="kpi"><span>Attente de l’humain</span><b style="font-size:20px">{attente}</b><small>{part_attente}</small></div>
   </div>
-  <section>
-    <h2>Gantt</h2>
-    {gantt}
-    {sans_date}
-  </section>
-  <section>
-    <h2>Missions</h2>
-    <div class="cadre">
-      <table>
-        <thead><tr><th>Id</th><th>Résultat attendu</th><th>Pour</th><th>Relu par</th><th>Dépend de</th><th>Durée prévue</th><th>Début / fin</th><th>Durée réelle</th><th>État</th></tr></thead>
-        <tbody>
-{lignes}
-        </tbody>
-      </table>
-    </div>
-  </section>
-  <section>
-    <h2>Coût par mission</h2>
-    {couts}
-  </section>
-  <div class="colonnes">
-    <div class="bloc{alerte}"><h2>Blocages</h2><ul>{blocages}</ul></div>
-    <div class="bloc"><h2>Jalons</h2><ul>{jalons}</ul></div>
-    <div class="bloc"><h2>Équipe</h2><ul>{equipe}</ul></div>
-  </div>
-  <div class="colonnes">
-    <div class="bloc{alerte_attente}"><h2>Attentes de l’humain</h2><ul>{attentes}</ul></div>
-  </div>
-  <div class="colonnes">
-    <div class="bloc"><h2>Décisions</h2><ul>{decisions}</ul></div>
-    <div class="bloc"><h2>Suivi</h2><ul>{suivi}</ul></div>
-  </div>
-  <section>
-    <h2>Risques</h2>
-    {risques}
-  </section>
+  {sommaire}
+  {sections}
+  {pied}
 </div>
+
 <script>
 // L'écart à maintenant se calcule à l'affichage : la page, elle, reste la même pour les mêmes faits.
 (function () {{

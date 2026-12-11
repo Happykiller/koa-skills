@@ -6,6 +6,8 @@
   "framing": "livré et déployé en recette, constaté par la PO ; l'humain absent du lancement à la livraison",
   "suivi_url": "",
   "livraison_url": "",
+  "rex_url": "",
+  "rex_summary": "",
   "audience": "les utilisateurs de l’application et leur administrateur",
   "delivery": true,
   "closed": false,
