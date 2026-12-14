@@ -276,6 +276,36 @@ class LectureDesRevues(unittest.TestCase):
                                        ("F1", "r3", ok))["F1"]["acceptee"])
 
 
+class DeltaRelu(unittest.TestCase):
+    """Issue #32 de KoA : une mission acceptée repassait « en reprise » quand un second relecteur acceptait le delta, sur
+    une autre tête que la revue d'origine."""
+
+    MISSIONS = [{"id": "W2", "reviewers": ["@tech", "@tech-2"]}]
+
+    def suivre(self, *faits):
+        return suivre(self.MISSIONS, [dict(fait(i + 1, t, "W2", par, texte, "2026-12-07T10:00:00"), quand=i)
+                                      for i, (t, par, texte) in enumerate(faits)])
+
+    def test_le_delta_accepte_sur_la_tete_du_dernier_resultat_vaut(self):
+        s = self.suivre(("REVUE", "tech", f"REVUE W2 — ACCEPTÉ, sur {SHA_A}"), ("RÉSULTAT", "exec", f"RÉSULTAT W2 — delta, {SHA_B}"),
+                        ("REVUE", "tech-2", f"REVUE W2 (delta) — ACCEPTÉ, sur {SHA_B}"))
+        self.assertIsNotNone(s["W2"]["acceptee"])
+        self.assertEqual(s["W2"]["acceptee"]["par"], "tech-2")
+
+    def test_deux_tetes_sans_resultat_qui_tranche_restent_en_reprise(self):
+        s = self.suivre(("REVUE", "tech", f"REVUE W2 — ACCEPTÉ, sur {SHA_A}"), ("REVUE", "tech-2", f"REVUE W2 — ACCEPTÉ, sur {SHA_B}"))
+        self.assertIsNone(s["W2"]["acceptee"])
+        # La tête du RÉSULTAT acceptée AVANT lui n'a pas relu ce qu'il rend.
+        s = self.suivre(("REVUE", "tech", f"REVUE W2 — ACCEPTÉ, sur {SHA_A}"), ("REVUE", "tech-2", f"REVUE W2 — ACCEPTÉ, sur {SHA_B}"),
+                        ("RÉSULTAT", "exec", f"RÉSULTAT W2 — delta, {SHA_B}"))
+        self.assertIsNone(s["W2"]["acceptee"])
+
+    def test_un_refus_depuis_le_delta_remet_en_reprise(self):
+        s = self.suivre(("REVUE", "tech", f"REVUE W2 — ACCEPTÉ, sur {SHA_A}"), ("RÉSULTAT", "exec", f"RÉSULTAT W2 — delta, {SHA_B}"),
+                        ("REVUE", "tech-2", f"REVUE W2 — ACCEPTÉ, sur {SHA_B}"), ("REVUE", "tech", f"REVUE W2 — REFUSÉ, sur {SHA_B}"))
+        self.assertIsNone(s["W2"]["acceptee"])
+
+
 class GanttQuiDitVrai(unittest.TestCase):
     """Chantier c27 : cinq barres rouges « en cours » au Gantt d'un chantier clos, pour des missions faites."""
 
@@ -808,6 +838,17 @@ class PermissionsDuJournal(unittest.TestCase):
         self.assertNotIn("Journal : boîte du terminal", rex)
         self.assertIn("| Attentes de l'humain : permissions / décisions | 4 / 1 |", rex)
         self.assertNotIn("n'ont pas été reçues", rex)
+
+    def test_un_refus_du_classifieur_se_ferme_quand_l_agent_reprend(self):
+        # Issue #33 de KoA : l'agent a contourné le refus et continué ; son message suivant clôt l'attente, qui ne court
+        # plus jusqu'à la clôture du chantier.
+        contourne = [dict(PERMISSIONS[2], Qui="cluster-a-tech", Debut="2026-11-01T13:00:00+01:00")]
+        rex = render(self.registre, ATTENTES, COUTS, contourne)["rex.md"]
+        self.assertIn("| cluster-a-tech | — | permission | 01/11 13:00 | 01/11 14:30 | 1 h 30 | Journal : refus du classifieur |", rex)
+        # Accordé avant que l'agent ne reprenne, il garde sa propre fin.
+        accorde = [dict(contourne[0], Fin="2026-11-01T13:10:00+01:00")]
+        self.assertIn("| 01/11 13:00 | 01/11 13:10 | 0 h 10 | Journal : refus du classifieur |",
+                      render(self.registre, ATTENTES, COUTS, accorde)["rex.md"])
 
     def test_une_boite_que_la_table_n_a_pas_dite_compte(self):
         seule = [dict(PERMISSIONS[1], Qui="cluster-a-qa")]

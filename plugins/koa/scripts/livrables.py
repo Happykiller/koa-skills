@@ -267,7 +267,7 @@ def suivre(missions, faits):
             s["blocages"].append(f)
     relecteurs = {m["id"]: {str(r).lstrip("@") for r in m.get("reviewers") or [] if str(r).strip()} for m in missions}
     for mission, s in suivi.items():
-        s["acceptee"] = acceptation(s["revues"], relecteurs[mission])
+        s["acceptee"] = acceptation(s["revues"], relecteurs[mission], s["dernier_resultat"])
         # Une fiche sans relecteur n'attend aucune REVUE : son RÉSULTAT la clôt. Sans cela, C27G1, C27P0 et C27X1 du
         # chantier c27 sont restées « en revue », en rouge au Gantt, dix heures après avoir été faites.
         if s["acceptee"] is None and not relecteurs[mission] and not s["revues"] and s["dernier_resultat"]:
@@ -282,11 +282,16 @@ def suivre(missions, faits):
     return suivi
 
 
-def acceptation(revues, attendus):
+def acceptation(revues, attendus, dernier_resultat=None):
     """La REVUE qui clôt l'acceptation, ou None. Chaque relecteur compte pour son dernier verdict : un REFUSÉ, de qui que
     ce soit, remet la mission en reprise ; elle n'est acceptée que quand chaque relecteur de sa fiche a accepté, sur la
     même tête s'ils en citent une (issue #19 de KoA : acceptée à la première des trois REVUE, retombée à la suivante).
-    Une fiche dont aucun relecteur n'a écrit — l'orchestrateur a relu seul — se juge sur ceux qui ont écrit."""
+    Une fiche dont aucun relecteur n'a écrit — l'orchestrateur a relu seul — se juge sur ceux qui ont écrit.
+
+    **Un delta relu vaut pour la nouvelle tête** (issue #32 de KoA) : A accepte S1, l'exécutant rend S2, B relit le delta
+    et accepte S2. Les têtes diffèrent, mais la dernière acceptation porte sur celle du dernier RÉSULTAT, et elle vient
+    après lui : c'est la tête qui sera fusionnée, relue, sans refus depuis. Sans RÉSULTAT qui la désigne, deux têtes
+    restent deux avis sur deux choses différentes — la mission reste en reprise."""
     derniers = {}
     for r in revues:
         derniers[r["par"]] = r
@@ -294,9 +299,12 @@ def acceptation(revues, attendus):
         return None
     if attendus & derniers.keys() and not attendus <= derniers.keys():
         return None
+    derniere = max(derniers.values(), key=lambda r: (r["quand"], r["n"] or 0))
     if len({r["sha"] for r in derniers.values() if r["sha"]}) > 1:
-        return None
-    return max(derniers.values(), key=lambda r: (r["quand"], r["n"] or 0))
+        tete = (dernier_resultat or {}).get("sha")
+        if not (tete and derniere["sha"] == tete and (derniere["n"] or 0) > (dernier_resultat.get("n") or 0)):
+            return None
+    return derniere
 
 
 # --- Les attentes de l'humain -------------------------------------------------------------------------------------
@@ -398,13 +406,28 @@ def lire_permissions(permissions):
     return lues
 
 
-def joindre_permissions(attentes, permissions, borne):
+# Un refus du classifieur n'arrête pas l'agent : il continue, autrement ou ailleurs, pendant que la carte attend l'humain.
+# Au c31, deux refus contournés — une commande simple, puis commande_demander — restaient « en cours » jusqu'à la clôture :
+# 2 h 48 d'attente fictive au REX, dont la cible est zéro (issue #33 de KoA).
+CLASSIFIEUR = "refus du classifieur"
+
+
+def reprise_de_l_agent(qui, debut, faits):
+    """Le premier message de l'agent à la table après `debut` : la preuve qu'il n'attendait pas, ou None."""
+    return min((f["quand"] for f in faits or () if f.get("Auteur") == qui and f["quand"] > debut), default=None)
+
+
+def joindre_permissions(attentes, permissions, borne, faits=None):
     """Les demandes du Journal rejoignent les attentes de la table, cause « permission », source « Journal ». Une boîte du
-    terminal que la table a déjà dite pour le même agent, aux mêmes minutes, ne se compte pas deux fois."""
+    terminal que la table a déjà dite pour le même agent, aux mêmes minutes, ne se compte pas deux fois. Un refus du
+    classifieur se ferme au premier message de l'agent qui le suit : il n'a pas attendu au-delà."""
     if not permissions:
         return attentes
     jointes = list(attentes)
     for p in permissions:
+        if p["nature"] == CLASSIFIEUR and (repris := reprise_de_l_agent(p["qui"], p["debut"], faits)) and (
+                p["fin"] is None or repris < p["fin"]):
+            p = dict(p, fin=repris)
         fin = p["fin"] or borne or p["debut"]
         if p["nature"] == BOITE_DU_TERMINAL and any(
                 a["qui"] == p["qui"] and a["cause"] == "permission" and a.get("source") is None
@@ -795,7 +818,7 @@ def render(data, evenements=None, couts=None, permissions=None):
     borne = max((f["quand"] for f in faits), default=None) if faits else None
     journal = faits is not None
     depart = min((s["debut"] for s in suivi.values() if s["debut"]), default=None)
-    attentes, anciennes = attentes_du_chantier(joindre_permissions(attentes_humain(faits), permissions, borne) if faits else [],
+    attentes, anciennes = attentes_du_chantier(joindre_permissions(attentes_humain(faits), permissions, borne, faits) if faits else [],
                                                depart, borne)
     nom = clean(data["name"])
 
