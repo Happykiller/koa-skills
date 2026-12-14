@@ -121,7 +121,9 @@ de poste de plus, à garder pour une erreur de plan.
 et fusionne : tout ce que tu fais toi-même se paie à ce niveau. Ce qui ne demande pas ton jugement part à un sous-agent,
 comme dans les fiches : un rejeu que tu dois faire au § 6 (une preuve qui manque ou se contredit) à `koa:rejoueur`, une
 retouche entièrement dictée du registre ou de plusieurs fiches à `koa:executant`, trois lectures ou plus pour une même
-question (journaux d'un environnement, état d'une branche, inventaire du dépôt) à `koa:explorateur`. Tu gardes ce qui
+question (journaux d'un environnement, état d'une branche, inventaire du dépôt) à `koa:explorateur` — qui ne lit que fichiers
+et shell : une page publiée (artefact), lis-la une fois et écris-la dans un fichier, puis confie-lui ce fichier (issue #37
+de KoA : la lecture est revenue à l'orchestrateur). Tu gardes ce qui
 engage le chantier : le cadrage, le plan, les arbitrages, le contrôle d'une `REVUE`, la fusion. Ne délègue pas ce que KoA
 te donne déjà sans frais (`chantier_actualiser`, `cantina_attendre`), ni ce qu'un seul appel règle.
 
