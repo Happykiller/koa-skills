@@ -993,7 +993,7 @@ class MotifTechnique(unittest.TestCase):
         self.assertIn("<title>REX-socle de l&#x27;application — Retour d’expérience</title>", page)
         self.assertIn('<span class="ref">REX-socle de l&#x27;application</span>', page)
         self.assertLess(page.index("Actions à porter</h2>"), page.index("Observations</h2>"))
-        self.assertIn('<td><a class="id" href="#O1">O1</a></td><td>lister les secrets au plan, avant la vague 1</td>', page)
+        self.assertIn('<article class="action roi3" id="A1"><div class="action-id"><b>A1</b><a href="#O1">issue de O1</a></div>', page)
         self.assertIn('<article class="carte" id="O1"><div class="carte-tete"><span class="id">O1</span>'
                       "<h3>M2 a attendu 40 min un secret de recette</h3>", page)
         self.assertIn('<dt>Preuve</dt><dd class="preuve">BLOCAGE n°57</dd>', page)
@@ -1012,3 +1012,106 @@ class MotifTechnique(unittest.TestCase):
     def test_le_rex_est_deterministe(self):
         self.assertEqual(render(self.registre, JOURNAL, COUTS)["rex.html"],
                          render(copy.deepcopy(self.registre), copy.deepcopy(JOURNAL), copy.deepcopy(COUTS))["rex.html"])
+
+
+class ActionsDuRex(unittest.TestCase):
+    """Épic 266 de KoA (issue #39, CDC-REX-1, J1) : une carte par action, triée par ROI, et ce qu'elle coûte et rapporte."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+
+    def ancien(self):
+        """Un registre d'avant l'épic : une action à plat, sans identifiant ni estimation."""
+        registre = copy.deepcopy(self.registre)
+        registre["observations"] = [{"id": "O1", "fact": "attente d'un secret", "cost": "40 min", "scope": "N3",
+                                     "action": "lister les secrets au plan"}]
+        return registre
+
+    def test_les_cartes_suivent_le_roi_puis_le_gain_puis_l_effort(self):
+        page = render(self.registre)["rex.html"]
+        ordre = [page.index(f'<article class="action {t}" id="{i}">') for t, i in (("roi4", "A2"), ("roi3", "A1"), ("roi1", "A3"))]
+        self.assertEqual(ordre, sorted(ordre))
+        self.assertIn("des estimations, pas des mesures", page)
+        self.assertIn('<span class="pill roi4">très élevé</span>', page)                     # la légende des couleurs
+
+    def test_un_roi_pose_l_emporte_sur_le_calcul_et_le_calcul_se_dit(self):
+        page = render(self.registre)["rex.html"]
+        self.assertIn('aria-label="ROI faible, 1 cran sur 4"', page)                         # A3 : 25 / 60, posé faible
+        self.assertIn("<b>élevé (calculé)</b>", page)                                         # A1 : 40 / 10 = 4
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][0]["roi"] = "faible"
+        self.assertIn('aria-label="ROI faible, 1 cran sur 4"><i class="on"></i><i class=""></i><i class=""></i><i class=""></i><b>faible</b>',
+                      render(registre)["rex.html"].split('id="A1"')[1])
+
+    def test_la_table_de_l_ef5(self):
+        from livrables import roi_calcule
+        self.assertEqual([roi_calcule(g, e) for g, e in ((10, 0), (0, 0), (50, 10), (20, 10), (10, 10), (9, 10), (None, 10))],
+                         ["très élevé", "faible", "très élevé", "élevé", "moyen", "faible", None])
+
+    def test_les_barres_partagent_une_echelle(self):
+        page = render(self.registre)["rex.html"]
+        self.assertIn("1 h 00 au plus", page)
+        self.assertIn('<i style="width:100%"></i></span><b class="num">1 h 00</b>', page)    # l'effort de A3, le plus grand
+        self.assertIn('<i style="width:0%"></i></span><b class="num">nul</b>', page)         # zéro se dit « nul »
+
+    def test_la_reference_se_lit_dans_les_deux_sens(self):
+        page = render(self.registre)["rex.html"]
+        self.assertIn('<a href="#O2">issue de O2</a>', page)
+        self.assertIn('<a class="tk" href="#A2">A2</a> nommer le relecteur dans chaque MISSION<br><a class="tk" href="#A3">A3</a>', page)
+        self.assertIn('<dt>ROI</dt><dd><span class="pill roi3">ROI élevé (calculé)</span></dd>', page)
+
+    def test_un_registre_ancien_garde_son_tableau_et_recoit_des_identifiants_dits(self):
+        vues = render(self.ancien())
+        page = vues["rex.html"]
+        self.assertNotIn('class="action ', page)
+        self.assertIn('<td class="mono" id="A1">A1</td><td><a class="id" href="#O1">O1</a></td><td>lister les secrets au plan</td>', page)
+        self.assertIn("Identifiants A1 posés par ce rendu : à recopier au registre", page)
+        self.assertIn("| A1 | O1 | lister les secrets au plan | 40 min | — | — | non estimé |", vues["rex.md"])
+
+    def test_un_identifiant_pose_ne_bouge_pas_et_les_autres_le_suivent(self):
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][1]["actions"][0]["action_id"] = "A7"
+        del registre["observations"][0]["action_id"], registre["observations"][1]["actions"][1]["action_id"]
+        page = render(registre)["rex.html"]
+        self.assertIn('id="A7"', page)
+        # A7 reste à A7 ; les deux autres prennent la suite, dans l'ordre du tri : A1 (élevé) avant A3 (faible).
+        self.assertLess(page.index('<b>A8</b><a href="#O1">'), page.index('<b>A9</b><a href="#O2">'))
+        self.assertIn("Identifiants A8, A9 posés par ce rendu", page)
+
+    def test_le_registre_refuse_ce_qui_trierait_de_travers(self):
+        from livrables import lire_registre
+        for retouche in (lambda o: o[0].update(roi="énorme"), lambda o: o[0].update(effort_min=-5),
+                         lambda o: o[0].update(gain_min="beaucoup"), lambda o: o[0].update(action_id="X1"),
+                         lambda o: o[1]["actions"][1].update(action_id="A1"),
+                         lambda o: o[1].update(action="et aussi ça"), lambda o: o[1].update(actions="A2")):
+            registre = copy.deepcopy(self.registre)
+            retouche(registre["observations"])
+            with self.assertRaises(ValueError):
+                lire_registre(registre)
+
+    def test_l_etat_des_actions_ef10(self):
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][0]["action_state"] = "fait le 13/12 : règle 16"
+        registre["observations"][1]["actions"][1]["action_state"] = "abandonné : le relais refuse déjà"
+        vues = render(registre)
+        page = vues["rex.html"]
+        self.assertIn('<span class="pill ok">✓ fait le 13/12 : règle 16</span>', page)
+        self.assertIn('<span class="pill off barre">abandonné : le relais refuse déjà</span>', page)
+        self.assertIn("1 faite, 1 abandonnée, 1 à porter.", page)
+        self.assertIn("<span>Actions faites</span><b>1/3</b>", page)
+        self.assertIn("| A1 | O1 | lister les secrets au plan, avant la vague 1 | 40 min | 10 min — une ligne au gabarit du plan | "
+                      "40 min — l'attente d'un secret au premier départ | élevé (calculé) | ✓ fait le 13/12 : règle 16 |", vues["rex.md"])
+        self.assertNotIn("Actions faites", render(self.registre)["rex.html"])                 # sans état, ni pastille ni chiffre
+
+    def test_rex_md_porte_le_tableau_trie(self):
+        rex = render(self.registre)["rex.md"]
+        self.assertLess(rex.index("## Actions à porter"), rex.index("## Observations"))
+        self.assertLess(rex.index("| A2 | O2 |"), rex.index("| A1 | O1 |"))
+        self.assertLess(rex.index("| A1 | O1 |"), rex.index("| A3 | O2 |"))
+        self.assertIn("| A3 | O2 | refuser une seconde revue sur un SHA déjà relu | 25 min | 1 h 00 — un garde au relais | 25 min | faible |", rex)
+        self.assertIn("| A1 — lister les secrets au plan, avant la vague 1 |", rex)
+
+    def test_le_texte_d_une_action_est_echappe(self):
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][0]["action"] = "<img src=x onerror=alert(1)>"
+        self.assertNotIn("<img src=x", render(registre)["rex.html"])
