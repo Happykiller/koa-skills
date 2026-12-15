@@ -58,7 +58,16 @@
   "observations": [
     { "id": "O1", "fact": "M2 a attendu 40 min un secret de recette", "evidence": "BLOCAGE n°57",
       "cause": "hypothèse : le secret n'était pas au coffre au départ", "cost": "40 min", "scope": "N3",
-      "action": "lister les secrets au plan, avant la vague 1" }
+      "action_id": "A1", "action": "lister les secrets au plan, avant la vague 1",
+      "effort": "une ligne au gabarit du plan", "effort_min": 10,
+      "gain": "l'attente d'un secret au premier départ", "gain_min": 40,
+      "roi": "", "action_state": "" },
+    { "id": "O2", "fact": "deux revues ont relu le même SHA", "evidence": "REVUE n°64 et n°66",
+      "cause": "établie : la mission ne nommait pas son relecteur", "cost": "25 min", "scope": "N2",
+      "actions": [
+        { "action_id": "A2", "action": "nommer le relecteur dans chaque MISSION", "effort_min": 0, "gain_min": 25 },
+        { "action_id": "A3", "action": "refuser une seconde revue sur un SHA déjà relu", "effort": "un garde au relais",
+          "effort_min": 60, "gain_min": 25, "roi": "faible" } ] }
   ],
   "capabilities": [
     { "name": "Se connecter", "state": "finalized", "usage": "depuis la page d'accueil, avec son adresse",

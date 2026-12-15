@@ -135,6 +135,7 @@ def lire_registre(data):
         if any(not isinstance(x, dict) for x in data[cle]):
             raise ValueError(f"{cle} : chaque élément est un objet")
     lire_note(data)
+    lire_actions(data)
     ids = [m.get("id") for m in data["missions"]]
     if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,31}", i) for i in ids):
         raise ValueError("missions : chaque mission a un id court (M1, I1…), celui de son message MISSION")
@@ -182,6 +183,134 @@ def signaux(data):
         dits.append(f"Sans « Prévu » (estimate_min) : {', '.join(sans_prevu)}. Le Gantt leur prête {PREVU_PAR_DEFAUT} min, "
                     "et ni l'avancement ni la couleur des durées ne se lisent.")
     return dits
+
+
+# --- Les actions du REX ---------------------------------------------------------------------------------------------
+# Épic 266 de KoA (issue #39, CDC-REX-1) : le tableau des actions ne disait ni ce qu'elles coûtent ni ce qu'elles
+# rapportent, et l'orchestrateur du c35 a dû recopier effort, gain et ROI à la fin du texte de chaque action pour qu'ils
+# se voient. Tous les champs sont facultatifs : un registre ancien se rend comme avant.
+
+# Du plus fort au plus faible : le rang dans ce tuple donne le nombre de crans de la jauge (4 → 1).
+ROIS = ("très élevé", "élevé", "moyen", "faible")
+ACTION_ID = re.compile(r"A[1-9]\d{0,3}")
+
+
+def entrees_action(o):
+    """Les actions d'une observation : la liste `actions`, ou l'action posée à plat sur l'observation."""
+    if o.get("actions"):
+        return [a for a in o["actions"] if a.get("action")]
+    return [o] if o.get("action") else []
+
+
+def lire_actions(data):
+    """Ce qui est donné a la bonne forme : un ROI hors des quatre niveaux, ou un identifiant d'action en double, ferait
+    trier ou citer de travers sans que personne ne le voie sur la page."""
+    vus = set()
+    for o in data["observations"]:
+        if "actions" in o and (not isinstance(o["actions"], list) or any(not isinstance(a, dict) for a in o["actions"])):
+            raise ValueError(f"observations : actions de {o.get('id')} — une liste d'objets")
+        if o.get("actions") and o.get("action"):
+            raise ValueError(f"observations : {o.get('id')} porte à la fois action et actions — l'un ou l'autre")
+        for a in entrees_action(o):
+            if a.get("roi", "") not in ("", *ROIS):
+                raise ValueError(f"observations : roi « {a['roi']} » inconnu ({o.get('id')}) — {', '.join(ROIS)}, ou rien")
+            for cle in ("effort_min", "gain_min"):
+                v = a.get(cle)
+                if v is not None and (isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0):
+                    raise ValueError(f"observations : {cle} de {o.get('id')} — un nombre de minutes, positif ou nul")
+            ident = a.get("action_id")
+            if ident in (None, ""):
+                continue
+            if not isinstance(ident, str) or not ACTION_ID.fullmatch(ident):
+                raise ValueError(f"observations : action_id « {ident} » ({o.get('id')}) — A1, A2…")
+            if ident in vus:
+                raise ValueError(f"observations : action_id {ident} en double — un identifiant d'action ne sert qu'une fois")
+            vus.add(ident)
+
+
+def roi_calcule(gain_min, effort_min):
+    """Le ROI d'après le gain et l'effort, quand le registre ne le pose pas (table de l'EF5)."""
+    if gain_min is None or effort_min is None:
+        return None
+    if effort_min == 0:
+        return ROIS[0] if gain_min > 0 else ROIS[3]
+    ratio = gain_min / effort_min
+    return ROIS[0] if ratio >= 5 else ROIS[1] if ratio >= 2 else ROIS[2] if ratio >= 1 else ROIS[3]
+
+
+def crans(roi):
+    return 4 - ROIS.index(roi) if roi in ROIS else 0
+
+
+def etat_action(texte):
+    """(ton, libellé) de l'état d'une action, ou None pour « à porter » : rien ne s'affiche pour ce qui reste à faire."""
+    t = str(texte or "").strip()
+    bas = t.lower()
+    if not t or bas.startswith("à porter") or bas.startswith("a porter"):
+        return None
+    if bas.startswith("fait"):
+        return "ok", f"✓ {t}"
+    if bas.startswith("en cours"):
+        return "run", t
+    if bas.startswith("abandonn"):
+        return "off barre", t
+    return "todo", t
+
+
+def actions_du_rex(retenues):
+    """Les actions, triées par ROI, puis par gain, puis par effort ; l'ordre du registre départage le reste.
+
+    Une action sans identifiant au registre en reçoit un, à la suite du plus grand déjà posé et dans l'ordre du tri :
+    c'est la numérotation du premier rendu. Elle n'est stable que recopiée au registre — `numerotee` le dit."""
+    actions = []
+    for o in retenues:
+        for a in entrees_action(o):
+            gain, effort = a.get("gain_min"), a.get("effort_min")
+            roi = a.get("roi") or roi_calcule(gain, effort)
+            actions.append({
+                "id": a.get("action_id") or None, "obs": o.get("id"), "action": a.get("action"),
+                "scope": a.get("scope") or o.get("scope"), "cost": a.get("cost") or o.get("cost"),
+                "gain_min": gain, "effort_min": effort, "gain": a.get("gain"), "effort": a.get("effort"),
+                "roi": roi, "roi_pose": bool(a.get("roi")), "etat": etat_action(a.get("action_state")),
+                "numerotee": False, "source": a})
+    actions = [x for _, x in sorted(enumerate(actions), key=lambda p: (
+        -crans(p[1]["roi"]), -(p[1]["gain_min"] or 0),
+        p[1]["effort_min"] if p[1]["effort_min"] is not None else float("inf"), p[0]))]
+    suivant = max((int(a["id"][1:]) for a in actions if a["id"]), default=0)
+    for a in actions:
+        if not a["id"]:
+            suivant += 1
+            a["id"], a["numerotee"] = f"A{suivant}", True
+    return actions
+
+
+def minutes_estimees(minutes):
+    """« nul » se distingue de « — » : zéro est une estimation, l'absence n'en est pas une."""
+    if minutes is None:
+        return "—"
+    return "nul" if minutes == 0 else duree_minutes(round(minutes))
+
+
+def estimation(minutes, texte):
+    if minutes is None and not texte:
+        return "—"
+    return " — ".join(v for v in (minutes_estimees(minutes) if minutes is not None else "", str(texte or "").strip()) if v)
+
+
+def libelle_roi(a):
+    """Le ROI en toutes lettres ; « calculé » quand il vient du gain et de l'effort plutôt que du registre."""
+    if not a["roi"]:
+        return "non estimé"
+    return a["roi"] if a["roi_pose"] else f"{a['roi']} (calculé)"
+
+
+def mot_numerotees(actions):
+    """Un identifiant posé par le rendu change au rendu suivant si une action plus rentable arrive : on le dit."""
+    posees = [a["id"] for a in actions if a["numerotee"]]
+    if not posees:
+        return ""
+    return (f"\nIdentifiants {', '.join(posees)} posés par ce rendu : à recopier au registre (action_id) pour qu'ils ne "
+            "changent plus.\n")
 
 
 # Une capture se publie avec la page, sous ce chemin relatif : rien hors de `captures/`, aucun lien qui sortirait du QG.
@@ -896,10 +1025,21 @@ def render(data, evenements=None, couts=None, permissions=None):
 
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
     doublons = [o for o in data["observations"] if o.get("duplicate_of")]
+    actions = actions_du_rex(retenues)
+    ids = {id(a["source"]): a["id"] for a in actions}
+    avec_etat = any(a["etat"] for a in actions)
     rex = (f"# {reference('rex', nom)} — Retour d'expérience du chantier {nom}\n\n"
-           "## Observations\n\n" + tableau(["Id", "Fait", "Preuve", "Cause établie ou hypothèse", "Coût", "Portée", "Action"],
+           "## Actions à porter\n\n" + ("Triées par ROI, puis par gain, puis par effort. Effort et gain en minutes par "
+                                         "chantier : des estimations, pas des mesures.\n\n" if any(a["roi"] for a in actions) else "") +
+           tableau(["Id", "Obs.", "Action", "Coût", "Effort", "Gain", "ROI"] + (["État"] if avec_etat else []),
+                   [[a["id"], a["obs"], a["action"], a["cost"], estimation(a["effort_min"], a["effort"]),
+                     estimation(a["gain_min"], a["gain"]), libelle_roi(a)] + ([a["etat"][1] if a["etat"] else "à porter"]
+                                                                              if avec_etat else []) for a in actions]) +
+           mot_numerotees(actions) +
+           "\n## Observations\n\n" + tableau(["Id", "Fait", "Preuve", "Cause établie ou hypothèse", "Coût", "Portée", "Action"],
                                            [[o.get("id"), o.get("fact"), o.get("evidence"), o.get("cause"), o.get("cost"),
-                                             o.get("scope"), o.get("action")] for o in retenues]) +
+                                             o.get("scope"), "; ".join(f"{ids[id(a)]} — {a['action']}" for a in entrees_action(o))]
+                                            for o in retenues]) +
            "\n## Doublons écartés\n\n" + tableau(["Id", "Doublon de"], [[o.get("id"), o["duplicate_of"]] for o in doublons]) +
            "\n## Attentes de l'humain\n\n" + section_attentes(attentes, borne, journal, permissions, anciennes) +
            "\n## Mesures du chantier\n\n" + mesures(missions, suivi, faits, couts, attentes))
@@ -1233,6 +1373,30 @@ td details ul { margin: 4px 0 0; padding-left: 18px; }
 .ecrans img { width: 100%; height: auto; border: 1px solid var(--rule); border-radius: 6px; background: var(--surface); }
 .ecrans figcaption { font-size: 13.5px; color: var(--muted); }
 .pied { display: flex; flex-wrap: wrap; gap: 6px 18px; align-items: center; border-top: 1px solid var(--rule); padding-top: 14px; font-family: var(--mono); font-size: 12.5px; color: var(--muted); }
+.pill.roi4 { color: #0f2417; background: #6fcf8f; } .pill.roi3 { color: #a8e0b8; background: #1d3226; }
+.pill.roi2 { color: var(--run); background: var(--run-bg); } .pill.roi1 { color: var(--hot); background: var(--hot-bg); }
+.pill.barre { text-decoration: line-through; }
+.actions { display: grid; gap: 10px; }
+.action { --roi: var(--todo); background: var(--surface); border: 1px solid var(--rule); border-left: 5px solid var(--roi); border-radius: 8px; padding: 14px 18px; display: grid; grid-template-columns: 92px minmax(0, 1fr) minmax(260px, 340px); gap: 8px 18px; align-items: start; min-width: 0; }
+.action.roi4 { --roi: #6fcf8f; } .action.roi3 { --roi: #a8e0b8; } .action.roi2 { --roi: var(--run); } .action.roi1 { --roi: var(--hot); }
+.action-id { display: grid; gap: 4px; }
+.action-id b { font: 800 26px/1 var(--display); color: var(--roi); }
+.action-id a { font: 12.5px var(--mono); }
+.action-corps { display: grid; gap: 8px; min-width: 0; }
+.action-corps p { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.action-mesure { display: grid; gap: 6px; }
+.jauge { display: flex; gap: 3px; align-items: center; }
+.jauge i { width: 22px; height: 8px; border-radius: 2px; background: var(--rule-fort); }
+.jauge i.on { background: var(--roi); }
+.jauge b { margin-left: 8px; font-size: 12.5px; color: var(--roi); }
+.barre { display: grid; grid-template-columns: 48px minmax(0, 1fr) 58px; gap: 2px 8px; align-items: center; font-size: 12.5px; }
+.barre .lbl { padding-top: 0; }
+.barre .piste { height: 8px; background: var(--bg); border-radius: 4px; overflow: hidden; }
+.barre .piste i { display: block; height: 100%; border-radius: 4px; }
+.barre.gain .piste i { background: var(--ok); } .barre.effort .piste i { background: #7fa8e8; }
+.barre .num { text-align: right; }
+.barre small { grid-column: 2 / 4; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 820px) { .action { grid-template-columns: 1fr; } .action-id { grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 10px; } }
 @media (max-width: 640px) { .lignes, .cadrage { grid-template-columns: 1fr; } .freres { margin-left: 0; } }
 """
 
@@ -1634,12 +1798,14 @@ def attente_suivi(attentes, borne, journal, premier, anciennes=()):
 # de sept colonnes illisible. Ici, ce qui se fait en premier — les actions — puis chaque observation en carte, citable
 # (« REX-<chantier> / O8 »), puis ce qui se mesure.
 
-def chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons):
+def chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons, liste=()):
     debuts = [s["debut"] for s in suivi.values() if s["debut"]]
     fins = [s["fin"] for s in suivi.values() if s["fin"]]
-    actions = sum(1 for o in retenues if o.get("action"))
     cases = [kpi("Observations", len(retenues), compte(len(doublons), "doublon écarté", "doublons écartés") if doublons
-                 else compte(actions, "action"))]
+                 else compte(len(liste), "action"))]
+    if any(a["etat"] for a in liste):
+        faites = sum(1 for a in liste if a["etat"] and a["etat"][0] == "ok")
+        cases.append(kpi("Actions faites", f"{faites}/{len(liste)}", "", "ok" if faites == len(liste) else ""))
     if faits is None:
         return cases + [kpi("Mesures", "pas mesurées", "aucun fait de la Cantina reçu")]
     apres = attente_apres_lancement(attentes, min(debuts) if debuts else None, borne)
@@ -1681,19 +1847,101 @@ def attentes_rex(attentes, borne, journal, permissions, anciennes):
             + "".join(f'<p class="meta">{h(n)}</p>' for n in notes))
 
 
+TONS_ROI = {"très élevé": "roi4", "élevé": "roi3", "moyen": "roi2", "faible": "roi1"}
+
+
+def pastille_roi(a):
+    """Le ROI en toutes lettres dans sa couleur : jamais la couleur seule (NF2)."""
+    return f'<span class="pill {TONS_ROI[a["roi"]]}">ROI {h(libelle_roi(a))}</span>'
+
+
+def mot_numerotees_html(liste):
+    texte = mot_numerotees(liste).strip()
+    return f'<p class="meta">{h(texte)}</p>' if texte else ""
+
+
+def section_actions_roi(liste, ref):
+    """Une carte par action (EF5) : l'identifiant dans la couleur du ROI, l'observation d'origine, la jauge à quatre crans
+    et deux barres — gain et effort — à la même échelle, pour lire d'un coup d'œil ce qu'elle coûte et ce qu'elle rapporte."""
+    echelle = max([a[c] for a in liste for c in ("gain_min", "effort_min") if a[c]] or [0])
+
+    def barre(classe, libelle, minutes, texte):
+        largeur = 0 if not echelle or not minutes else max(1, round(100 * minutes / echelle))
+        return (f'<div class="barre {classe}"><span class="lbl">{libelle}</span><span class="piste"><i style="width:{largeur}%">'
+                f'</i></span><b class="num">{h(minutes_estimees(minutes))}</b>'
+                + (f'<small>{h(texte)}</small>' if texte else "") + "</div>")
+
+    def jauge(a):
+        n = crans(a["roi"])
+        return (f'<div class="jauge" role="img" aria-label="ROI {h(libelle_roi(a))}, {n} cran{"s" if n > 1 else ""} sur 4">'
+                + "".join(f'<i class="{"on" if i < n else ""}"></i>' for i in range(4))
+                + f'<b>{h(libelle_roi(a))}</b></div>')
+
+    cartes = []
+    for a in liste:
+        ton = TONS_ROI.get(a["roi"], "roi0")
+        etat = f'<span class="pill {a["etat"][0]}">{h(a["etat"][1])}</span>' if a["etat"] else ""
+        cartes.append(
+            f'<article class="action {ton}" id="{h(a["id"])}"><div class="action-id"><b>{h(a["id"])}</b>'
+            f'<a href="#{h(a["obs"])}">issue de {h(a["obs"])}</a></div>'
+            f'<div class="action-corps"><p>{h(a["action"])}</p><div class="tickets">{pilule(a["scope"])}{pilule(a["cost"], "run")}'
+            f'{etat}</div></div><div class="action-mesure">{jauge(a)}'
+            + barre("gain", "Gain", a["gain_min"], a["gain"]) + barre("effort", "Effort", a["effort_min"], a["effort"])
+            + "</div></article>")
+
+    etats = ""
+    if any(a["etat"] for a in liste):
+        faites = sum(1 for a in liste if a["etat"] and a["etat"][0] == "ok")
+        en_cours = sum(1 for a in liste if a["etat"] and a["etat"][0] == "run")
+        abandonnees = sum(1 for a in liste if a["etat"] and a["etat"][0].startswith("off"))
+        a_porter = len(liste) - faites - en_cours - abandonnees
+        etats = " " + ", ".join(m for m in (
+            compte(faites, "faite", "faites") if faites else "", compte(en_cours, "en cours", "en cours") if en_cours else "",
+            compte(abandonnees, "abandonnée", "abandonnées") if abandonnees else "",
+            f"{a_porter} à porter" if a_porter else "") if m) + "."
+    legende = (f'<p class="meta">Triées par ROI, puis par gain, puis par effort.{etats} ROI : '
+               + " ".join(f'<span class="pill {TONS_ROI[r]}">{r}</span>' for r in ROIS)
+               + f'. Gain en vert, effort en bleu, à la même échelle — {h(minutes_estimees(echelle) if echelle else "aucune")} '
+               f'au plus, en minutes par chantier : <b>des estimations, pas des mesures</b>. Dans une remarque, citez « '
+               f'{h(ref)} / {h(liste[0]["id"])} ».</p>')
+    return legende + f'<div class="actions">{"".join(cartes)}</div>' + mot_numerotees_html(liste)
+
+
 def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes):
     nom = data["name"]
     ref = reference("rex", nom)
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
     doublons = [o for o in data["observations"] if o.get("duplicate_of")]
-    avec_action = [o for o in retenues if o.get("action")]
-    actions = ('<div class="cadre"><table class="serre"><thead><tr><th>Obs.</th><th>Action</th><th>Portée</th></tr></thead><tbody>'
-               + "".join(f'<tr><td><a class="id" href="#{h(o.get("id"))}">{h(o.get("id"))}</a></td><td>{h(o["action"])}</td>'
-                         f'<td>{pilule(o.get("scope"))}</td></tr>' for o in avec_action) + "</tbody></table></div>"
-               if avec_action else '<p class="meta">Aucune action au registre.</p>')
+    liste = actions_du_rex(retenues)
+    par_source = {id(a["source"]): a for a in liste}
+    if any(a["roi"] for a in liste):
+        actions = section_actions_roi(liste, ref)
+    else:
+        # Rien d'estimé : le tableau d'avant, qui suffit à un registre ancien (rétrocompatibilité de l'EF5).
+        actions = ('<div class="cadre"><table class="serre"><thead><tr><th>Id</th><th>Obs.</th><th>Action</th><th>Portée</th>'
+                   '</tr></thead><tbody>' + "".join(
+                       f'<tr><td class="mono" id="{h(a["id"])}">{h(a["id"])}</td><td><a class="id" href="#{h(a["obs"])}">'
+                       f'{h(a["obs"])}</a></td><td>{h(a["action"])}</td><td>{pilule(a["scope"])}</td></tr>' for a in liste)
+                   + "</tbody></table></div>" + mot_numerotees_html(liste)
+                   if liste else '<p class="meta">Aucune action au registre.</p>')
+
+    def ligne_action(o):
+        return "<br>".join(f'<a class="tk" href="#{h(par_source[id(a)]["id"])}">{h(par_source[id(a)]["id"])}</a> {h(a["action"])}'
+                           for a in entrees_action(o))
+
+    def lignes_estimees(o):
+        """L'effort, le gain et le ROI sur la carte de l'observation (EF7), quand elle ne porte qu'une action."""
+        entrees = entrees_action(o)
+        if len(entrees) != 1:
+            return []
+        a = par_source[id(entrees[0])]
+        return [("Effort", h(estimation(a["effort_min"], a["effort"])) if a["effort_min"] is not None or a["effort"] else "", ""),
+                ("Gain", h(estimation(a["gain_min"], a["gain"])) if a["gain_min"] is not None or a["gain"] else "", ""),
+                ("ROI", pastille_roi(a) if a["roi"] else "", "")]
+
     cartes = "".join(carte(o.get("id") or "O?", h(o.get("fact")) or NON_RENSEIGNE,
                            [pilule(o.get("scope")), pilule(o.get("cost"), "run")],
-                           [("Cause", h(o.get("cause")), ""), ("Action", h(o.get("action")), "fort"),
+                           [("Cause", h(o.get("cause")), ""), ("Action", ligne_action(o), "fort"), *lignes_estimees(o),
                             ("Preuve", h(o.get("evidence")), "preuve")]) for o in retenues)
     if doublons:
         cartes += ('<p class="meta">Doublons écartés : ' + ", ".join(f"{h(o.get('id'))} (de {h(o['duplicate_of'])})" for o in doublons)
@@ -1715,9 +1963,9 @@ def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, 
     bande = (f'<div class="bande"><span class="ref">{h(ref)}</span><span>Retour d’expérience</span>'
              f'<span class="note">{etat}{" · dernier fait " + h(heure(borne)) if borne else ""}</span>{freres_du_chantier(data, "rex")}</div>')
     chapeau = f'<p class="chapeau">{h(data["rex_summary"])}</p>' if data.get("rex_summary") else ""
-    entete = (f'<header><div class="eyebrow">Retour d’expérience · {compte(len(retenues), "observation")}, {compte(len(avec_action), "action")}'
+    entete = (f'<header><div class="eyebrow">Retour d’expérience · {compte(len(retenues), "observation")}, {compte(len(liste), "action")}'
               f'</div><h1>{h(nom)}</h1>{chapeau}</header>')
-    bandeau = '<div class="bandeau">' + "".join(chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons)) + "</div>"
+    bandeau = '<div class="bandeau">' + "".join(chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons, liste)) + "</div>"
     return page_tech(f"{h(ref)} — Retour d’expérience", bande + entete + bandeau + sommaire + sections +
                      pied(ref, "Retour d’expérience", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
