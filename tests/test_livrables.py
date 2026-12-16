@@ -1115,3 +1115,241 @@ class ActionsDuRex(unittest.TestCase):
         registre = copy.deepcopy(self.registre)
         registre["observations"][0]["action"] = "<img src=x onerror=alert(1)>"
         self.assertNotIn("<img src=x", render(registre)["rex.html"])
+
+
+def question(n, auteur, texte, quand, a="humain"):
+    return {"MessageId": n, "Version": 1, "Table": "chantier", "Quand": quand, "Auteur": auteur, "Destinataire": a,
+            "Type": "QUESTION" if a == "humain" else "RÉPONSE", "Mission": "COM", "Texte": texte}
+
+
+# Un chantier complet, de 10:00 à 13:40 (220 min). M1 est refusée à 10:40 et ne rend qu'à 11:20 (40 min de reprise),
+# et dépasse 1,5 fois son « Prévu » de 45 min à partir de 11:07 jusqu'à son acceptation à 11:30 : les deux se
+# recouvrent, l'union fait 50 min. WSL redémarre de 11:45 à 12:05, la PO attend l'humain de 12:10 à 12:20, et O2
+# déclare 25 min sans date : 50 + 20 + 10 + 25 = 105 min perdues, 115 utiles, 52 %.
+COMPLET = [
+    fait(1, "MISSION", "M1", "orchestrateur", "MISSION M1", "2026-11-01T10:00:00"),
+    fait(2, "MISSION", "M2", "orchestrateur", "MISSION M2", "2026-11-01T10:00:00"),
+    fait(3, "RÉSULTAT", "M2", "cluster-a-tech-2", "RÉSULTAT M2", "2026-11-01T10:20:00"),
+    fait(4, "REVUE", "M2", "cluster-a-tech", f"REVUE M2 — ACCEPTÉ, sur {SHA_B}", "2026-11-01T10:25:00"),
+    fait(5, "RÉSULTAT", "M1", "cluster-a-tech", "RÉSULTAT M1", "2026-11-01T10:30:00"),
+    fait(6, "REVUE", "M1", "cluster-a-tech-2", f"REVUE M1 — REFUSÉ, sur {SHA_A}", "2026-11-01T10:40:00"),
+    fait(7, "RÉSULTAT", "M1", "cluster-a-tech", "RÉSULTAT M1, repris", "2026-11-01T11:20:00"),
+    fait(8, "REVUE", "M1", "cluster-a-tech-2", f"REVUE M1 — ACCEPTÉ, sur {SHA_A}", "2026-11-01T11:30:00"),
+    fait(9, "MISSION", "I1", "orchestrateur", "MISSION I1", "2026-11-01T11:30:00"),
+    fait(10, "RÉSULTAT", "I1", "cluster-a-tech-2", "RÉSULTAT I1", "2026-11-01T11:50:00"),
+    fait(11, "REVUE", "I1", "cluster-a-tech", f"REVUE I1 — ACCEPTÉ, sur {SHA_A}", "2026-11-01T12:00:00"),
+    question(12, "cluster-a-po", "QUESTION — le ton de la note ?", "2026-11-01T12:10:00"),
+    question(13, "humain", "le vouvoiement", "2026-11-01T12:20:00", a="cluster-a-po"),
+    fait(14, "MISSION", "COM", "orchestrateur", "MISSION COM", "2026-11-01T13:00:00"),
+    fait(15, "RÉSULTAT", "COM", "cluster-a-po", "RÉSULTAT COM", "2026-11-01T13:30:00"),
+    fait(16, "REVUE", "COM", "cluster-a-qa", f"REVUE COM — ACCEPTÉ, sur {SHA_A}", "2026-11-01T13:40:00"),
+]
+ARRETS = [{"Qui": "", "Nature": "WSL redémarré", "Debut": "2026-11-01T11:45:00", "Fin": "2026-11-01T12:05:00"}]
+
+
+class IndicateursDuRex(unittest.TestCase):
+    """Épic 266 de KoA (issue #39, CDC-REX-1, J2) : qualité, rapidité et coût en étoiles, et le quota au suivi (NF6)."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+        self.registre["observations"][0]["defect_reached"] = "develop"
+
+    def ancien(self):
+        """Un registre d'avant la J2 : ni quota, ni défaut déclaré, ni temps perdu."""
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"], registre["kpi_rex"]
+        for o in registre["observations"]:
+            o.pop("defect_reached", None), o.pop("lost_min", None)
+        return registre
+
+    def indicateurs(self, registre, *args):
+        from livrables import CLES_KPI, indicateurs_rex, lire_arrets, lire_evenements, lire_registre, suivre
+        registre = lire_registre(copy.deepcopy(registre))
+        evenements = args[0] if args else None
+        faits = lire_evenements(evenements) if evenements is not None else None
+        suivi = suivre(registre["missions"], faits or [])
+        from livrables import attentes_humain
+        attentes = attentes_humain(faits) if faits else []
+        borne = max(f["quand"] for f in faits) if faits else None
+        retenues = [o for o in registre["observations"] if not o.get("duplicate_of")]
+        kpis = indicateurs_rex(registre, retenues, registre["missions"], suivi, faits, borne,
+                               args[1] if len(args) > 1 else None, attentes, lire_arrets(args[2] if len(args) > 2 else None))
+        self.assertEqual([k["cle"] for k in kpis], list(CLES_KPI))
+        return {k["cle"]: k for k in kpis}
+
+    # --- Un registre complet ---
+
+    def test_qualite_cinq_moins_les_retraits(self):
+        q = self.indicateurs(self.registre)["qualite"]
+        self.assertEqual(q["etoiles"], 4)                                   # develop cassé ; la porte ne retire rien
+        self.assertEqual(q["valeur"], "1/1 critères · 0 défaut livré au métier")
+        self.assertIn("develop cassé (O1) −1", q["detail"])
+        self.assertIn("arrêtés à la porte : 1", q["detail"])
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][1]["defect_reached"] = "metier"
+        registre["acceptance"].append({"criterion": "le tableau de bord s'affiche", "state": "non réalisé"})
+        q = self.indicateurs(registre)["qualite"]
+        self.assertEqual((q["etoiles"], q["valeur"]), (1, "1/2 critères · 1 défaut livré au métier"))   # 5 − 1 − 2 − 1
+
+    def test_rapidite_compte_une_seule_fois_chaque_minute_perdue(self):
+        r = self.indicateurs(self.registre, COMPLET, None, ARRETS)["rapidite"]
+        self.assertEqual(r["valeur"], "52 % du temps utile (1 h 55 / 3 h 40)")
+        self.assertEqual(r["etoiles"], 2)
+        # Les trois plus gros postes, chacun mesuré seul : la reprise et le dépassement se recouvrent, l'union ne le compte qu'une fois.
+        self.assertIn("Perdus : reprise après refus (M1, REVUE n°6) 40 min; dérive O2 25 min; dépassement du Prévu (M1) 22 min.", r["detail"])
+        self.assertNotIn("arrêt", r["detail"])                               # 20 min : le quatrième
+
+    def test_rapidite_sans_les_arrets_le_dit(self):
+        r = self.indicateurs(self.registre, COMPLET)["rapidite"]
+        self.assertEqual(r["valeur"], "61 % du temps utile (2 h 15 / 3 h 40)")    # les 20 min de WSL ne sont pas reçues
+        self.assertEqual(r["etoiles"], 3)
+        self.assertIn("Arrêts du Journal de KoA non reçus", r["detail"])
+
+    def test_une_derive_datee_entre_dans_l_union(self):
+        registre = copy.deepcopy(self.registre)
+        registre["observations"][1].update(lost_from="2026-11-01T11:50", lost_to="2026-11-01T12:15")   # couvre WSL et 5 min d'attente
+        r = self.indicateurs(registre, COMPLET, None, ARRETS)["rapidite"]
+        # 50 + (11:45 → 12:20, WSL, dérive et attente réunis) = 85 min perdues ; datée, la dérive ne s'ajoute plus à part.
+        self.assertEqual(r["valeur"], "61 % du temps utile (2 h 15 / 3 h 40)")
+        self.assertIn("dérive O2 25 min", r["detail"])
+
+    def test_cout_relevé_au_lancement_et_a_la_cloture(self):
+        c = self.indicateurs(self.registre)["cout"]
+        self.assertEqual((c["etoiles"], c["valeur"], c["estimation"]), (4, "8 % du quota de la semaine", False))
+        self.assertIn("52 % au lancement (01/11 09:30), 60 % à la clôture (01/11 14:00)", c["detail"])
+
+    def test_la_page_porte_trois_cartes_avant_le_bandeau(self):
+        page = render(self.registre, COMPLET, COUTS, None, ARRETS)["rex.html"]
+        self.assertLess(page.index('<div class="indicateurs">'), page.index('<div class="bandeau">'))
+        self.assertLess(page.index("</header>"), page.index('<div class="indicateurs">'))
+        self.assertIn('<article class="indicateur note4" id="kpi-qualite"><span class="lbl">Qualité</span>'
+                      '<div class="etoiles" role="img" aria-label="4 sur 5"><span aria-hidden="true">★★★★☆</span><b>4/5</b></div>', page)
+        self.assertIn('id="kpi-rapidite"', page)
+        self.assertIn('<details><summary>Barème</summary>', page)
+        self.assertIn("Tours hors mission : 67 %.", page)                    # le détail du coût
+        self.assertIn(".indicateur.note3 { --note: #e8d36a; }", page)
+        self.assertIn("@media (max-width: 820px) { .indicateurs { grid-template-columns: 1fr; }", page)
+
+    def test_rex_md_porte_les_trois_notes(self):
+        rex = render(self.registre, COMPLET, None, None, ARRETS)["rex.md"]
+        self.assertLess(rex.index("## Indicateurs"), rex.index("## Actions à porter"))
+        self.assertIn("| Qualité | ★★★★☆ (4/5) | 1/1 critères · 0 défaut livré au métier |", rex)
+        self.assertIn("| Rapidité | ★★☆☆☆ (2/5) | 52 % du temps utile (1 h 55 / 3 h 40) |", rex)
+        self.assertIn("| Coût | ★★★★☆ (4/5) | 8 % du quota de la semaine |", rex)
+
+    # --- Un registre ancien ---
+
+    def test_un_registre_ancien_dit_non_mesure_sans_inventer_de_note(self):
+        vues = render(self.ancien())
+        page = vues["rex.html"]
+        self.assertEqual(page.count('<b>non mesuré</b>'), 3)
+        self.assertEqual(page.count('aria-label="non mesuré"'), 3)
+        self.assertNotIn("/5</b>", page)
+        self.assertIn("Aucun défaut déclaré (defect_reached des observations).", page)
+        self.assertIn("| Qualité | non mesuré | non mesuré |", vues["rex.md"])
+        self.assertNotIn("Quota", vues["suivi.html"])
+
+    def test_un_registre_ancien_garde_le_reste_de_son_rex(self):
+        from livrables import cartes_indicateurs
+        avant = render(self.ancien())["rex.html"]
+        self.assertIn('<td class="mono" id="A1">A1</td>', render(dict(self.ancien(), observations=[
+            {"id": "O1", "fact": "f", "action": "a"}]))["rex.html"])
+        self.assertIn(cartes_indicateurs([]), avant)
+
+    # --- Le renouvellement du quota ---
+
+    def quota(self, **q):
+        registre = copy.deepcopy(self.registre)
+        registre["quota_week"] = q
+        return self.indicateurs(registre)["cout"]
+
+    def test_un_renouvellement_releve_juste_avant_se_compte_exactement(self):
+        c = self.quota(start={"at": "2026-11-03T10:00", "pct": 90, "resets_at": "2026-11-04T08:00"},
+                       before_reset=[{"at": "2026-11-04T07:50", "pct": 97}],
+                       end={"at": "2026-11-04T12:00", "pct": 6})
+        self.assertEqual((c["valeur"], c["etoiles"], c["estimation"]), ("13 % du quota de la semaine", 3, False))
+
+    def test_un_renouvellement_sans_releve_avant_s_estime_et_jamais_en_negatif(self):
+        c = self.quota(start={"at": "2026-11-03T10:00", "pct": 90, "resets_at": "2026-11-04T08:00"},
+                       end={"at": "2026-11-04T12:00", "pct": 6})
+        # 6 % en 4 h après le renouvellement ; 22 h avant, au même rythme, mais pas plus que les 10 % qui restaient.
+        self.assertEqual((c["valeur"], c["etoiles"], c["estimation"]), ("≈ 16 % du quota de la semaine", 3, True))
+        c = self.quota(start={"at": "2026-11-03T10:00", "pct": 80}, end={"at": "2026-11-04T12:00", "pct": 5})
+        self.assertEqual((c["valeur"], c["estimation"]), ("≈ 5 % du quota de la semaine", True))
+
+    def test_sans_releve_au_lancement_le_prorata_des_jetons_ponderes(self):
+        registre = copy.deepcopy(self.registre)
+        registre["quota_week"] = {"end": {"at": "2026-11-01T14:00", "pct": 40}}
+        couts = dict(COUTS, Semaine={"Entree": 480, "CacheLu": 25_600_000, "CacheCree": 440_000, "Sortie": 160_000})
+        c = self.indicateurs(registre, None, couts)["cout"]
+        self.assertEqual((c["valeur"], c["etoiles"], c["estimation"]), ("≈ 10 % du quota de la semaine", 4, True))
+        self.assertIn("25 % des jetons pondérés de la semaine", c["detail"])
+        page = render(registre, None, couts)["rex.html"]
+        self.assertIn('<span class="pill todo">estimation</span>', page)
+        self.assertEqual(self.indicateurs(registre, None, COUTS)["cout"]["etoiles"], None)   # sans la semaine, rien
+
+    # --- Une note posée à la main contre une note calculée ---
+
+    def test_une_note_posee_remplace_la_calculee_et_le_dit(self):
+        registre = copy.deepcopy(self.registre)
+        registre["kpi_rex"] = [{"cle": "qualite", "etoiles": 2, "valeur": "release refaite deux fois", "detail": "", "formule": ""}]
+        q = self.indicateurs(registre)["qualite"]
+        self.assertEqual((q["etoiles"], q["calculee"], q["posee"], q["valeur"]), (2, 4, True, "release refaite deux fois"))
+        vues = render(registre)
+        self.assertIn('<span class="pill run">note posée par l’orchestrateur</span>', vues["rex.html"])
+        self.assertIn("Note calculée : 4/5.", vues["rex.html"])
+        self.assertIn("| Qualité | ★★☆☆☆ (2/5, note posée par l'orchestrateur, calculée : 4/5) | release refaite deux fois |",
+                      vues["rex.md"])
+
+    def test_une_note_posee_sur_ce_qui_ne_se_mesure_pas(self):
+        registre = copy.deepcopy(self.ancien())
+        registre["kpi_rex"] = [{"cle": "rapidite", "etoiles": 3}]
+        r = self.indicateurs(registre)["rapidite"]
+        self.assertEqual((r["etoiles"], r["calculee"]), (3, None))
+        self.assertIn("Le calcul ne la mesure pas.", render(registre)["rex.html"])
+
+    # --- Le quota au bandeau du suivi (critère 7) ---
+
+    def test_le_quota_parait_au_suivi_des_le_releve_du_lancement(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"]["end"]
+        self.assertIn('<div class="kpi"><span>Quota de la semaine</span><b>52 %</b><small>relevé au lancement · consommé : au '
+                      'prochain relevé</small></div>', render(registre)["suivi.html"])
+        self.assertIn('<div class="kpi"><span>Quota consommé</span><b>8 %</b><small>de la semaine, depuis le lancement · 60 % au '
+                      '01/11 14:00</small></div>', render(self.registre)["suivi.html"])
+        c = self.indicateurs(registre)["cout"]
+        self.assertEqual(c["etoiles"], None)
+        self.assertIn("Relevé au lancement : 52 %.", c["detail"])
+
+    # --- La forme ---
+
+    def test_le_registre_refuse_ce_qui_noterait_de_travers(self):
+        from livrables import lire_registre
+        for retouche in (lambda r: r["quota_week"]["start"].update(pct=140), lambda r: r["quota_week"]["end"].update(at="hier"),
+                         lambda r: r.update(quota_week=[52]), lambda r: r.update(kpi_rex=[{"cle": "qualite", "etoiles": 7}]),
+                         lambda r: r.update(kpi_rex=[{"cle": "bonheur", "etoiles": 3}]),
+                         lambda r: r.update(kpi_rex=[{"cle": "cout", "etoiles": 3}, {"cle": "cout", "etoiles": 4}]),
+                         lambda r: r["observations"][0].update(defect_reached="prod"),
+                         lambda r: r["observations"][0].update(lost_min=-1),
+                         lambda r: r["observations"][0].update(lost_from="2026-11-01T10:00"),
+                         lambda r: r["observations"][0].update(lost_from="2026-11-01T10:00", lost_to="2026-11-01T09:00")):
+            registre = copy.deepcopy(self.registre)
+            retouche(registre)
+            with self.assertRaises(ValueError):
+                lire_registre(registre)
+
+    def test_memes_entrees_memes_octets(self):
+        self.assertEqual(render(self.registre, COMPLET, COUTS, None, ARRETS), render(self.registre, COMPLET, COUTS, None, ARRETS))
+
+    def test_la_ligne_de_commande_lit_les_arrets(self):
+        with tempfile.TemporaryDirectory() as d:
+            chemins = {}
+            for nom, contenu in (("chantier.json", self.registre), ("evenements.json", COMPLET), ("arrets.json", ARRETS)):
+                chemins[nom] = Path(d) / nom
+                chemins[nom].write_text(json.dumps(contenu, ensure_ascii=False), encoding="utf-8")
+            sortie = Path(d) / "genere"
+            r = subprocess.run([sys.executable, str(SCRIPT), str(chemins["chantier.json"]), "--output", str(sortie),
+                                "--evenements", str(chemins["evenements.json"]), "--arrets", str(chemins["arrets.json"])],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(0, r.returncode, r.stdout + r.stderr)
+            self.assertIn("| Rapidité | ★★☆☆☆ (2/5) | 52 % du temps utile (1 h 55 / 3 h 40) |", (sortie / "rex.md").read_text(encoding="utf-8"))
