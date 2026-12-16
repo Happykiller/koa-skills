@@ -93,6 +93,13 @@ Ne pose que les questions dont la demande ne donne pas déjà la réponse. Les r
 (`result`, `done_when`, `out_of_scope`, `framing`, `audience`), et **`delivery`** : `true` si le chantier livre, `false`
 sinon. C'est lui qui fait réclamer la mission COM au plan (§ 4) ; absent, chaque actualisation le redemande.
 
+**Le quota de sa semaine se relève avec lui.** Le REX chiffre le coût du chantier en part de son quota hebdomadaire,
+son indicateur principal (`REX-<chantier>`, carte « Coût »). C'est une donnée de son compte : **KoA ne la lit pas, et
+toi non plus** — ni compte, ni page, ni fichier de session. Dis-lui au cadrage qu'elle lui sera demandée au lancement
+(§ 4) et à la clôture (§ 9), qu'il la lit à son cockpit, et demande-lui s'il accepte de la donner. S'il refuse, écris
+au registre `"quota_week": {"start": null, "end": null}` : le REX donnera une **estimation** au prorata des jetons, qui
+le dit, et aucune actualisation ne la redemandera.
+
 **Ta session porte encore un chantier clos ?** Demande d'abord à l'humain une session neuve (`/clear`) : ce contexte
 se relit à chaque appel du chantier qui commence, et il en a pesé plus de la moitié des jetons. Ta `REPRISE` et le QG
 portent ce qu'il faut savoir.
@@ -209,8 +216,10 @@ production, elle a coûté une heure de plus, et c'était la cinquième fois sur
 - Les capacités restent `finalized` dans sa branche : `delivered` ne se pose qu'au § 8, la livraison faite.
 
 Sans PO ou sans QA à la table, ouvre-les à l'inventaire (§ 2), ou dis au plan qui tient leur part. **`chantier_actualiser`
-rend des `signaux`** : un plan qui livre sans mission COM, une mission sans « Prévu ». Chacun se corrige au registre
-avant de présenter le plan.
+rend des `signaux`** : un plan qui livre sans mission COM, une mission sans « Prévu », un quota non relevé au lancement,
+une action sans identifiant ; à la clôture, un quota non relevé, une action sans ROI, des observations sans niveau
+d'atteinte. Chacun se corrige au registre — avant de présenter le plan pour ceux du plan —, et chacun s'y fait taire :
+un relevé que l'humain ne donne pas s'écrit `null`, une observation qui n'est pas un défaut porte `defect_reached: ""`.
 
 **Le plan validé est un contrat d'autonomie.** Présente à l'humain le plan (le lien de la page de suivi, `genere/plan.md`)
 et ce qui suit, en un message ; puis pose-lui **toutes** les décisions prévisibles et la validation du plan **en
@@ -226,7 +235,13 @@ dialogue**, à la suite, pour qu'il règle tout d'un coup avant de partir :
   un compte de recette pour un geste d'administration, un écart du constat final dans le périmètre —, sauf ce que
   l'humain s'est réservé au cadrage. Sa réponse va au registre (`decisions`) ; tu t'y réfères quand tu tranches, et tu le dis à la table ;
 - **la promesse** : après sa validation et une liste de départ verte, tu ne le sollicites plus avant la livraison,
-  sauf panne.
+  sauf panne ;
+- **le relevé du quota** (s'il l'a accepté au cadrage, § 1), dans le dernier écran avant le lancement : le pourcentage
+  de sa semaine et l'heure de son renouvellement, lus à son cockpit. Au registre : `quota_week.start` — `at`, l'heure
+  du relevé ; `pct`, de 0 à 100 ; `resets_at`, le renouvellement. Une valeur qu'il ne donne pas ne s'invente pas :
+  `"start": null`. **Si le renouvellement tombe avant la fin prévue du plan** (le Gantt), dis-le-lui : s'il est là
+  juste avant, qu'il te dise à la table le pourcentage atteint ; sinon la semaine finie sera estimée, et le REX le dira.
+  Ce relevé sert aussi au bandeau de la page de suivi, qui montre le quota consommé pendant le chantier.
 
 **Rien ne part avant sa validation, ni tant que la liste de départ n'est pas verte.** Chaque geste que l'humain a posé est réessayé à blanc
 par l'agent concerné, qui le confirme ; la ligne passe alors à `éprouvé`. Puis, au lancement de la vague 1, une
@@ -333,6 +348,16 @@ ce que l'humain accorde n'est écrit que dans les distros de ce poste (le Journa
 famille dans la source versionnée du rôle — ou fais-le réécrire par lui — avant la fin de la journée : sinon le même
 refus reviendra sur le poste suivant.
 
+**Le quota juste avant son renouvellement.** Quand le chantier traverse le renouvellement relevé au lancement
+(`resets_at`), le pourcentage atteint juste avant clôt la semaine finie : si l'humain te le donne à la table, ajoute-le
+à `quota_week.before_reset` (`at`, `pct`) ; ce qui suit se lit au relevé de clôture. Ne le lui demande pas : il n'est pas là, et une question laissée à l'humain est une attente que le REX compte. Sans ce
+relevé, le REX estime la semaine finie au rythme de la nouvelle, et l'écrit.
+
+**Une dérive se date quand elle survient.** Un temps perdu que ni le journal ni le Gantt ne voient — une base non
+gelée, un second déploiement, une reprise à la main — se range aussitôt en observation au registre, avec son début
+et sa fin (`lost_from`, `lost_to`, § 9) : une dérive datée se recoupe avec les arrêts et les attentes au lieu de s'y
+ajouter, et des heures se retrouvent mal à la clôture.
+
 ## 7. Finaliser une feature
 
 Mets la feature à jour de `develop`, fige une tête, et envoie-la en **un message** à ceux qui la finalisent : TECH
@@ -390,6 +415,29 @@ les agents, avec les mesures que le journal permet. **Chaque attente de l'humain
 l'audit : le geste était-il à la liste de départ ? Si oui, pourquoi l'essai à blanc ne l'a-t-il pas montré ? Sinon,
 quelle rubrique de l'`AVIS` l'aurait fait voir ?
 
+**Ce que lisent les indicateurs et les cartes d'action.** Le REX note le chantier sur trois points (qualité, rapidité,
+coût) et trie les actions par retour sur investissement : il calcule, tu relèves. Chaque observation porte, en plus :
+
+- **`defect_reached`**, si elle est un défaut, le plus loin qu'il est allé : `porte` (arrêté par une revue), `develop`
+  (develop cassé), `recette` (vu sur l'environnement de recette), `metier` (vu par un utilisateur) ; `""` si elle n'en
+  est pas un. Sans aucune observation qui le dise, la qualité reste « non mesurée » : ne pas regarder n'est pas ne rien
+  trouver ;
+- **le temps perdu** qu'aucune mesure du journal ne porte (une dérive de process) : `lost_min`, et, si tu les as,
+  `lost_from` et `lost_to` — datée, la perte ne se compte qu'une fois avec les arrêts et les attentes. Ne déclare pas ce
+  que le journal mesure déjà : attentes de l'humain, reprises après refus, dépassements du « Prévu » ;
+- **son action**, avec un **identifiant stable** `action_id` (`A1`, `A2`… : unique au chantier, il ne change plus une
+  fois posé, même quand le tri change ; une nouvelle action prend le numéro suivant) ; l'**effort** et le **gain**, en
+  minutes par chantier comparable (`effort_min`, `gain_min`) avec leur texte d'explication (`effort`, `gain`), et le
+  **ROI** (`roi` : `très élevé`, `élevé`, `moyen`, `faible`) — seulement s'il s'écarte de celui que le générateur
+  calcule du gain et de l'effort. Plusieurs actions : la liste `actions`, chacune avec ses champs. Au premier rendu, la
+  page numérote ce qui n'a pas d'identifiant et le signal te donne les numéros : recopie-les au registre. Une action
+  portée ensuite le dit (`action_state` : « fait le 13/12 : … », « en cours », « abandonné : … »).
+
+**N'écris jamais ces valeurs dans le texte de l'action** : la page les affiche en jauge et en barres, une copie dans
+le texte se périme. Une note que le calcul donne mal se remplace par `kpi_rex` (`cle` : `qualite`, `rapidite` ou
+`cout` ; `etoiles` de 1 à 5 ; `valeur` et `detail`, qui disent pourquoi) : la carte le dit, avec la note calculée à
+côté, et l'écart se voit. Ne pose pas une note que le calcul donne déjà.
+
 **Le niveau aussi est une observation.** Le bilan compte les missions hors du niveau visé : chacune dit pourquoi — une
 attribution changée en route, une session ouverte sans niveau. Une mission qui a coûté beaucoup de tours au niveau bas
 (reprises, revues refusées) visait trop bas ; une corvée en `opus` visait trop haut. Range l'écart qui se répète au QG,
@@ -398,9 +446,13 @@ comme règle de grille pour ce cluster.
 **La page de suivi devient le bilan.** Passe au registre `closed: true`, les critères d'acceptation du cadrage confrontés
 au résultat (`acceptance` : `criterion`, `state` — `réalisé`, `non réalisé` ou `pas vérifié` —, `evidence`) et les
 obstacles résolus seuls (`resolved` : `obstacle`, `solution`, `removed`), donne à chaque risque son état de fin
-(`levé`, `survenu`, `écarté`… : un risque resté `ouvert` se lit « ouvert à la clôture »), actualise et publie à la même
-URL : l'humain lit le chantier en tête de la page qu'il suivait, sans cloner le QG. Les `.md` de `genere/` restent pour
-les agents.
+(`levé`, `survenu`, `écarté`… : un risque resté `ouvert` se lit « ouvert à la clôture »), et **le relevé du quota de
+clôture** (`quota_week.end` : `at`, `pct`, `resets_at`), que tu demandes à l'humain en dialogue au moment de clore. S'il
+n'est pas là, clos sans l'attendre et note le relevé à son retour, s'il n'a pas servi son compte entre-temps ; sinon,
+ou s'il ne le donne pas, `"end": null`, et le coût reste une estimation. Si la semaine s'est renouvelée pendant le
+chantier sans relevé juste avant, demande-lui aussi, s'il l'a lu, le pourcentage atteint avant (`before_reset`).
+Actualise et publie à la même URL : l'humain lit le chantier en tête de la page qu'il suivait, sans cloner le QG.
+Les `.md` de `genere/` restent pour les agents.
 
 Le `COMPTE RENDU` final s'adresse à l'humain qui revient : consigné sans destinataire, il donne **d'abord le lien de la
 page de bilan**, puis celui de **la note de livraison** (`livraison_url`), à diffuser au métier, cite les vues sans

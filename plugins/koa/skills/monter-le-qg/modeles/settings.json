@@ -1,7 +1,7 @@
 {
   "extraKnownMarketplaces": {
     "koa-skills": {
-      "source": { "source": "github", "repo": "Happykiller/koa-skills", "ref": "v0.31.0" }
+      "source": { "source": "github", "repo": "Happykiller/koa-skills", "ref": "v0.32.0" }
     }
   },
   "enabledPlugins": {
