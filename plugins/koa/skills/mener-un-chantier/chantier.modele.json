@@ -11,6 +11,12 @@
   "audience": "les utilisateurs de l’application et leur administrateur",
   "delivery": true,
   "closed": false,
+  "quota_week": {
+    "start": { "at": "2026-11-01T09:30", "pct": 52, "resets_at": "2026-11-05T08:00" },
+    "before_reset": [],
+    "end": { "at": "2026-11-01T14:00", "pct": 60, "resets_at": "2026-11-05T08:00" }
+  },
+  "kpi_rex": [],
   "readiness": [
     { "role": "@cluster-a-devops", "gesture": "déployer en recette", "touches": "environnement partagé",
       "state": "éprouvé", "proof": "make deploy-recette DRY_RUN=1 → rc=0" },
@@ -61,9 +67,11 @@
       "action_id": "A1", "action": "lister les secrets au plan, avant la vague 1",
       "effort": "une ligne au gabarit du plan", "effort_min": 10,
       "gain": "l'attente d'un secret au premier départ", "gain_min": 40,
-      "roi": "", "action_state": "" },
+      "roi": "", "action_state": "",
+      "lost_min": 0, "defect_reached": "" },
     { "id": "O2", "fact": "deux revues ont relu le même SHA", "evidence": "REVUE n°64 et n°66",
       "cause": "établie : la mission ne nommait pas son relecteur", "cost": "25 min", "scope": "N2",
+      "lost_min": 25, "defect_reached": "porte",
       "actions": [
         { "action_id": "A2", "action": "nommer le relecteur dans chaque MISSION", "effort_min": 0, "gain_min": 25 },
         { "action_id": "A3", "action": "refuser une seconde revue sur un SHA déjà relu", "effort": "un garde au relais",

@@ -136,6 +136,7 @@ def lire_registre(data):
             raise ValueError(f"{cle} : chaque élément est un objet")
     lire_note(data)
     lire_actions(data)
+    lire_indicateurs(data)
     ids = [m.get("id") for m in data["missions"]]
     if any(not isinstance(i, str) or not re.fullmatch(r"[A-Za-z0-9][\w.-]{0,31}", i) for i in ids):
         raise ValueError("missions : chaque mission a un id court (M1, I1…), celui de son message MISSION")
@@ -311,6 +312,346 @@ def mot_numerotees(actions):
         return ""
     return (f"\nIdentifiants {', '.join(posees)} posés par ce rendu : à recopier au registre (action_id) pour qu'ils ne "
             "changent plus.\n")
+
+
+# --- Les indicateurs du REX -----------------------------------------------------------------------------------------
+# Épic 266 de KoA, J2 (CDC-REX-1, EF1 à EF4) : trois notes sur cinq — qualité, rapidité, coût en part du quota de la
+# semaine, l'indicateur principal de l'opérateur. Décisions du 16/12/2026 : barèmes du cahier, figés ici ; une revue
+# refusée est du temps perdu, pas un défaut ; le quota se relève à la main (KoA ne lit pas le compte) ; un agent qui
+# boucle se mesure au dépassement de 1,5 fois son « Prévu ». Rien de mesuré, aucune note : « non mesuré » (NF4).
+
+CLES_KPI = ("qualite", "rapidite", "cout")
+TITRES_KPI = {"qualite": "Qualité", "rapidite": "Rapidité", "cout": "Coût"}
+# Du plus haut au plus bas : le seuil à atteindre pour 5, 4, 3, puis 2 étoiles ; en deçà, une.
+BAREME_RAPIDITE = (90, 75, 60, 45)       # % de temps utile, au moins
+BAREME_COUT = (5, 10, 20, 30)            # % du quota de la semaine, au plus
+NIVEAUX_DEFAUT = ("porte", "develop", "recette", "metier")
+RETRAITS_QUALITE = (("develop", 1, "develop cassé"), ("recette", 1, "défaut vu en recette"), ("metier", 2, "défaut vu par le métier"))
+DEPASSEMENT = 1.5
+# Le poids d'un jeton dans le quota, celui de son prix : l'entrée pour un.
+POIDS_JETONS = {"Entree": 1, "CacheLu": 0.1, "CacheCree": 1.25, "Sortie": 5}
+BAREMES = {
+    "qualite": "On part de 5 étoiles. −1 si un défaut a cassé develop, −1 si un défaut a été vu en recette, −2 si un défaut a "
+               "été vu par le métier, −1 si un critère d'acceptation est « non réalisé » ; jamais sous 1. Un défaut arrêté à "
+               "la porte (revue) ne retire rien : la porte a fait son travail, et une revue refusée non plus.",
+    "rapidite": "Temps utile = durée du chantier, du premier départ à la dernière acceptation, moins le temps perdu : arrêts "
+                "lus au Journal de KoA, attentes de l'humain après le lancement, reprises après une revue refusée (de la "
+                "REVUE au RÉSULTAT suivant), dépassements au-delà de 1,5 fois le « Prévu » (la part au-delà), dérives "
+                "déclarées (lost_min). Une même minute ne compte qu'une fois. 5 étoiles à partir de 90 %, 4 de 75 %, "
+                "3 de 60 %, 2 de 45 %, 1 en dessous.",
+    "cout": "Part du quota hebdomadaire consommée : relevé de clôture moins relevé de lancement, renouvellement compris (le "
+            "relevé juste avant le renouvellement, puis ce qui suit). Sans relevé, estimation au prorata des jetons pondérés "
+            "(lecture en cache ×0,1, création en cache ×1,25, sortie ×5) parmi ceux de la semaine. 5 étoiles jusqu'à 5 %, "
+            "4 jusqu'à 10 %, 3 jusqu'à 20 %, 2 jusqu'à 30 %, 1 au-delà.",
+}
+
+
+def nombre(v):
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def lire_releve(r, ou, avec_renouvellement=True):
+    if not isinstance(r, dict):
+        raise ValueError(f"quota_week.{ou} : un objet {{\"at\": …, \"pct\": …}}")
+    if not nombre(r.get("pct")) or not 0 <= r["pct"] <= 100:
+        raise ValueError(f"quota_week.{ou} : pct, le pourcentage du quota de la semaine, de 0 à 100")
+    for cle in ("at", "resets_at") if avec_renouvellement else ("at",):
+        if cle == "at" or r.get(cle):
+            try:
+                minute(r.get(cle))
+            except (TypeError, ValueError) as erreur:
+                raise ValueError(f"quota_week.{ou} : {cle} illisible — une date ISO, 2026-12-13T09:00") from erreur
+
+
+def lire_indicateurs(data):
+    """Le quota, les notes posées à la main et les champs de l'observation que lisent les indicateurs : facultatifs, mais
+    de la bonne forme — une note de 7 sur 5 ou un pourcentage de 140 se refusent ici plutôt que de s'afficher."""
+    q = data.get("quota_week")
+    if q is not None:
+        if not isinstance(q, dict):
+            raise ValueError("quota_week doit être un objet : start, before_reset, end")
+        for cle in ("start", "end"):
+            if q.get(cle) is not None:
+                lire_releve(q[cle], cle)
+        avant = q.get("before_reset") or []
+        if not isinstance(avant, list):
+            raise ValueError("quota_week.before_reset doit être une liste de relevés")
+        for i, r in enumerate(avant):
+            lire_releve(r, f"before_reset[{i}]")
+    poses = data.get("kpi_rex") or []
+    if not isinstance(poses, list) or any(not isinstance(k, dict) for k in poses):
+        raise ValueError("kpi_rex doit être une liste d'objets")
+    vues = set()
+    for k in poses:
+        if k.get("cle") not in CLES_KPI:
+            raise ValueError(f"kpi_rex : cle « {k.get('cle')} » inconnue — {', '.join(CLES_KPI)}")
+        if k["cle"] in vues:
+            raise ValueError(f"kpi_rex : {k['cle']} posé deux fois")
+        vues.add(k["cle"])
+        if not isinstance(k.get("etoiles"), int) or isinstance(k["etoiles"], bool) or not 1 <= k["etoiles"] <= 5:
+            raise ValueError(f"kpi_rex : etoiles de {k['cle']} — un entier de 1 à 5")
+    for o in data["observations"]:
+        if o.get("defect_reached", "") not in ("", *NIVEAUX_DEFAUT):
+            raise ValueError(f"observations : defect_reached « {o['defect_reached']} » inconnu ({o.get('id')}) — "
+                             f"{', '.join(NIVEAUX_DEFAUT)}, ou rien")
+        if o.get("lost_min") is not None and (not nombre(o["lost_min"]) or o["lost_min"] < 0):
+            raise ValueError(f"observations : lost_min de {o.get('id')} — un nombre de minutes, positif ou nul")
+        if bool(o.get("lost_from")) != bool(o.get("lost_to")):
+            raise ValueError(f"observations : {o.get('id')} — lost_from et lost_to vont ensemble")
+        if o.get("lost_from"):
+            try:
+                debut, fin = minute(o["lost_from"]), minute(o["lost_to"])
+            except (TypeError, ValueError) as erreur:
+                raise ValueError(f"observations : lost_from ou lost_to illisible ({o.get('id')})") from erreur
+            if fin <= debut:
+                raise ValueError(f"observations : {o.get('id')} — lost_to vient après lost_from")
+
+
+def etoiles_de(valeur, bareme, croissant):
+    """La note d'une valeur sur son barème : au moins le seuil (rapidité) ou au plus (coût)."""
+    for i, seuil in enumerate(bareme):
+        if (valeur >= seuil) if croissant else (valeur <= seuil):
+            return 5 - i
+    return 1
+
+
+def indicateur(cle, etoiles, valeur, detail, estimation=False):
+    return {"cle": cle, "titre": TITRES_KPI[cle], "etoiles": etoiles, "valeur": valeur, "detail": detail,
+            "estimation": estimation, "posee": False, "calculee": etoiles, "bareme": BAREMES[cle]}
+
+
+def non_mesure(cle, pourquoi):
+    return indicateur(cle, None, "non mesuré", pourquoi)
+
+
+def singulier(n, mot, mots):
+    """Le pluriel du français : « 0 défaut », « 1 défaut », « 2 défauts »."""
+    return f"{n} {mot if n <= 1 else mots}"
+
+
+def indicateur_qualite(data, retenues):
+    """EF2. Un registre qui ne déclare aucun défaut (aucune observation ne porte `defect_reached`, même vide) n'est pas un
+    chantier sans défaut : c'est un chantier où l'on n'a pas regardé."""
+    criteres = data["acceptance"]
+    declarees = [o for o in retenues if "defect_reached" in o]
+    if not criteres or not declarees:
+        manque = " et ".join(m for m in ("aucun critère d'acceptation au registre" if not criteres else "",
+                                         "aucun défaut déclaré (defect_reached des observations)" if not declarees else "") if m)
+        return non_mesure("qualite", manque[0].upper() + manque[1:] + ".")
+    etats = [str(c.get("state") or "").strip().lower() for c in criteres]
+    realises, non_realises = etats.count("réalisé"), etats.count("non réalisé")
+    niveaux = {n: [o.get("id") or "O?" for o in declarees if o.get("defect_reached") == n] for n in NIVEAUX_DEFAUT}
+    retraits = [(poids, f"{libelle} ({', '.join(niveaux[n])}) −{poids}") for n, poids, libelle in RETRAITS_QUALITE if niveaux[n]]
+    if non_realises:
+        retraits.append((1, f"{singulier(non_realises, 'critère non réalisé', 'critères non réalisés')} −1"))
+    etoiles = max(1, 5 - sum(p for p, _ in retraits))
+    valeur = f"{realises}/{len(criteres)} critères · {singulier(len(niveaux['metier']), 'défaut livré', 'défauts livrés')} au métier"
+    vus = "; ".join(f"{libelle} : {len(niveaux[n])}" for n, libelle in (("porte", "arrêtés à la porte"), ("develop", "develop cassé"),
+                                                                         ("recette", "vus en recette")))
+    detail = (("Retraits : " + " ; ".join(t for _, t in retraits) + ". ") if retraits else "Aucun retrait. ") + f"Défauts {vus}."
+    return indicateur("qualite", etoiles, valeur, detail)
+
+
+def union_minutes(intervalles):
+    """Les minutes couvertes par au moins un intervalle : un recouvrement ne compte qu'une fois."""
+    total, courant = 0, None
+    for debut, fin in sorted(intervalles):
+        if courant and debut <= courant[1]:
+            courant[1] = max(courant[1], fin)
+            continue
+        if courant:
+            total += minutes_entre(*courant)
+        courant = [debut, fin]
+    return total + (minutes_entre(*courant) if courant else 0)
+
+
+def postes_perdus(missions, suivi, faits, attentes, arrets, retenues, borne):
+    """Chaque poste de temps perdu : (libellé, intervalles datés, minutes sans date). Une dérive déclarée sans date
+    (`lost_min` seul) ne se recoupe avec rien : `lost_from` et `lost_to` la font entrer dans l'union."""
+    postes = []
+    for a in arrets or []:
+        postes.append((f"arrêt : {a['nature']}" + (f" ({a['qui']})" if a["qui"] else ""), [(a["debut"], a["fin"] or borne or a["debut"])], 0))
+    for a in attentes:
+        postes.append((f"attente de l'humain : @{a['qui']}" + (f" ({a['mission']})" if a["mission"] else ""),
+                       [(a["debut"], a["fin"] or borne or a["debut"])], 0))
+    for m in missions:
+        s, p = suivi[m["id"]], prevu(m)
+        if s["debut"] and s["fin"] and p:
+            seuil = s["debut"] + datetime.timedelta(minutes=DEPASSEMENT * p)
+            if s["fin"] > seuil:
+                postes.append((f"dépassement du Prévu ({m['id']})", [(seuil, s["fin"])], 0))
+    resultats = {}
+    for f in faits:
+        if f.get("Type") == "RÉSULTAT":
+            resultats.setdefault(f.get("Mission") or "", []).append(f["quand"])
+    for ident, s in suivi.items():
+        for r in s["revues"]:
+            if r["verdict"] in ("refusé", "non concluant"):
+                suite = min((q for q in resultats.get(ident, []) if q > r["quand"]), default=None)
+                if suite:
+                    postes.append((f"reprise après refus ({ident}, REVUE n°{r['n']})", [(r["quand"], suite)], 0))
+    for o in retenues:
+        if o.get("lost_from"):
+            postes.append((f"dérive {o.get('id') or 'O?'}", [(minute(o["lost_from"]), minute(o["lost_to"]))], 0))
+        elif o.get("lost_min"):
+            postes.append((f"dérive {o.get('id') or 'O?'}", [], o["lost_min"]))
+    return postes
+
+
+def indicateur_rapidite(missions, suivi, faits, attentes, arrets, retenues, borne):
+    """EF3 : la part utile du chantier, du premier départ à la dernière acceptation."""
+    if faits is None:
+        return non_mesure("rapidite", "La génération n'a pas reçu le journal de la Cantina : ni départ, ni acceptation.")
+    debuts = [s["debut"] for s in suivi.values() if s["debut"]]
+    fins = [s["fin"] for s in suivi.values() if s["fin"]]
+    if not debuts or not fins or max(fins) <= min(debuts):
+        return non_mesure("rapidite", "Aucune mission partie puis acceptée : la durée du chantier ne se mesure pas.")
+    debut, fin = min(debuts), max(fins)
+    etendue = minutes_entre(debut, fin)
+
+    def borne_(intervalles):
+        return [(max(a, debut), min(b, fin)) for a, b in intervalles if min(b, fin) > max(a, debut)]
+
+    postes = [(libelle, borne_(iv), sans_date) for libelle, iv, sans_date in
+              postes_perdus(missions, suivi, faits, attentes, arrets, retenues, borne)]
+    dates = union_minutes([i for _, iv, _ in postes for i in iv])
+    perdu = dates + min(sum(s for _, _, s in postes), etendue - dates)
+    utile = etendue - perdu
+    pct = round(100 * utile / etendue)
+    seuls = sorted(((union_minutes(iv) + sans_date, libelle) for libelle, iv, sans_date in postes if iv or sans_date),
+                   key=lambda p: (-p[0], p[1]))
+    gros = "; ".join(f"{libelle} {duree_minutes(round(m))}" for m, libelle in seuls[:3] if m)
+    detail = (f"Perdus : {gros}." if gros else "Aucun temps perdu mesuré.") + (
+        " Chacun mesuré seul ; le total ne compte qu'une fois les minutes communes." if len([m for m, _ in seuls if m]) > 1 else "")
+    if arrets is None:
+        detail += " Arrêts du Journal de KoA non reçus : seuls comptent les autres postes."
+    return indicateur("rapidite", etoiles_de(pct, BAREME_RAPIDITE, True), f"{pct} % du temps utile "
+                      f"({duree_minutes(utile)} / {duree_minutes(etendue)})", detail)
+
+
+def releves_du_quota(q):
+    """[(nature, relevé)] dans l'ordre du temps : le lancement, chaque relevé d'avant renouvellement, la clôture."""
+    q = q or {}
+    points = ([("start", q["start"])] if q.get("start") else []) + sorted(
+        (("before_reset", r) for r in q.get("before_reset") or []), key=lambda p: minute(p[1]["at"]))
+    return points + ([("end", q["end"])] if q.get("end") else [])
+
+
+def conso_quota(q):
+    """(pourcentage consommé, estimé ?) entre le relevé du lancement et le dernier, ou None s'il n'y en a pas deux.
+
+    Sans renouvellement, la différence. Un relevé « juste avant le renouvellement » clôt une semaine : ce qui suit part de
+    zéro. Un renouvellement sans ce relevé (le `resets_at` du relevé précédent atteint, ou un pourcentage qui baisse)
+    s'estime : la semaine finie au même rythme que la nouvelle, sans dépasser 100 % — jamais un pourcentage négatif."""
+    points = releves_du_quota(q)
+    if len(points) < 2 or points[0][0] != "start":
+        return None
+    total, estime = 0.0, False
+    for (nature_a, a), (_, b) in zip(points, points[1:]):
+        ta, tb = minute(a["at"]), minute(b["at"])
+        renouvellement = minute(a["resets_at"]) if a.get("resets_at") else None
+        if nature_a == "before_reset":
+            total += b["pct"]
+        elif (renouvellement and tb >= renouvellement) or b["pct"] < a["pct"]:
+            estime = True
+            avant = 0.0
+            if renouvellement and ta < renouvellement < tb:
+                apres = minutes_entre(renouvellement, tb)
+                rythme = b["pct"] / apres if apres else 0
+                avant = min(100 - a["pct"], rythme * minutes_entre(ta, renouvellement)) if apres else 100 - a["pct"]
+            total += avant + b["pct"]
+        else:
+            total += b["pct"] - a["pct"]
+    return max(0.0, total), estime
+
+
+def jetons_ponderes(cout):
+    return sum(poids * ((cout or {}).get(cle) or 0) for cle, poids in POIDS_JETONS.items())
+
+
+def pct_lisible(p):
+    return f"{p:.1f}".rstrip("0").rstrip(".").replace(".", ",") + " %"
+
+
+def mot_releves(q):
+    noms = {"start": "au lancement", "before_reset": "avant renouvellement", "end": "à la clôture"}
+    return ", ".join(f"{pct_lisible(r['pct'])} {noms[n]} ({heure(minute(r['at']))})" for n, r in releves_du_quota(q))
+
+
+def indicateur_cout(data, couts):
+    """EF4 : la part du quota de la semaine. Le relevé est humain (décision du 16/12) ; à défaut, le prorata des jetons
+    pondérés du chantier parmi ceux de la semaine (`Semaine`, dans les coûts de KoA), au dernier relevé — estimation."""
+    q = data.get("quota_week") or {}
+    total = (couts or {}).get("Total") or {}
+    hors = ""
+    if total.get("Tours"):
+        hors = f" Tours hors mission : {round(100 * ((couts.get('HorsMission') or {}).get('Tours', 0)) / total['Tours'])} %."
+    mesure = conso_quota(q)
+    if mesure:
+        pct, estime = mesure
+        detail = f"Relevés : {mot_releves(q)}." + (" Renouvellement sans relevé juste avant : la semaine finie est estimée."
+                                                   if estime else "") + hors
+        return indicateur("cout", etoiles_de(pct, BAREME_COUT, False), f"{'≈ ' if estime else ''}{pct_lisible(pct)} du quota de la semaine",
+                          detail, estime)
+    semaine = (couts or {}).get("Semaine")
+    dernier = next((r for n, r in reversed(releves_du_quota(q)) if n != "start"), None)
+    if dernier and isinstance(semaine, dict) and jetons_ponderes(semaine) and total:
+        part = jetons_ponderes(total) / jetons_ponderes(semaine)
+        pct = part * dernier["pct"]
+        detail = (f"Pas de relevé au lancement. {round(100 * part)} % des jetons pondérés de la semaine, "
+                  f"× {pct_lisible(dernier['pct'])} relevé le {heure(minute(dernier['at']))}." + hors)
+        return indicateur("cout", etoiles_de(pct, BAREME_COUT, False), f"≈ {pct_lisible(pct)} du quota de la semaine", detail, True)
+    if q.get("start") and not data.get("closed"):
+        return non_mesure("cout", f"Relevé au lancement : {pct_lisible(q['start']['pct'])}. La consommation se lit au relevé "
+                                  "de clôture (quota_week.end)." + hors)
+    return non_mesure("cout", "Aucun relevé du quota de la semaine (quota_week) au lancement et à la clôture, et pas de quoi "
+                              "l'estimer." + hors)
+
+
+def indicateurs_rex(data, retenues, missions, suivi, faits, borne, couts, attentes, arrets):
+    """Les trois indicateurs, chacun remplacé par sa note posée à la main (`kpi_rex`) s'il y en a une : la carte le dit,
+    avec la note calculée à côté, pour que l'écart se voie."""
+    calcules = {"qualite": indicateur_qualite(data, retenues),
+                "rapidite": indicateur_rapidite(missions, suivi, faits, attentes, arrets, retenues, borne),
+                "cout": indicateur_cout(data, couts)}
+    for k in data.get("kpi_rex") or []:
+        c = calcules[k["cle"]]
+        calcules[k["cle"]] = dict(c, etoiles=k["etoiles"], posee=True, estimation=c["estimation"] and not k.get("valeur"),
+                                  valeur=str(k.get("valeur") or "").strip() or c["valeur"],
+                                  detail=str(k.get("detail") or "").strip() or c["detail"],
+                                  bareme=str(k.get("formule") or "").strip() or c["bareme"])
+    return [calcules[c] for c in CLES_KPI]
+
+
+def note_texte(k):
+    """« ★★★☆☆ (3/5) », et ce qui la qualifie : jamais la couleur seule (NF2)."""
+    if k["etoiles"] is None:
+        return "non mesuré"
+    mentions = ([f"note posée par l'orchestrateur, calculée : {k['calculee']}/5" if k["calculee"] else
+                 "note posée par l'orchestrateur, non mesurée par le calcul"] if k["posee"] else []) + (
+        ["estimation"] if k["estimation"] else [])
+    return "★" * k["etoiles"] + "☆" * (5 - k["etoiles"]) + f" ({k['etoiles']}/5" + "".join(f", {m}" for m in mentions) + ")"
+
+
+def quota_suivi(data):
+    """Le quota au bandeau du suivi, dès le relevé du lancement (critère 7 du CDC-REX-1) : l'indicateur principal de
+    l'opérateur se lit pendant le chantier, pas seulement au REX. Rien relevé, rien affiché."""
+    q = data.get("quota_week") or {}
+    if not q.get("start"):
+        return ""
+    mesure = conso_quota(q)
+    dernier = releves_du_quota(q)[-1][1]
+    if mesure is None:
+        return kpi("Quota de la semaine", h(pct_lisible(q["start"]["pct"])), "relevé au lancement · consommé : au prochain relevé")
+    pct, estime = mesure
+    return kpi("Quota consommé", h(("≈ " if estime else "") + pct_lisible(pct)),
+               h(f"de la semaine, depuis le lancement · {pct_lisible(dernier['pct'])} au {heure(minute(dernier['at']))}"
+                 + (" · estimation" if estime else "")))
+
+
+def section_indicateurs_md(indicateurs):
+    return tableau(["Indicateur", "Note", "Valeur", "D'où vient la note"],
+                   [[k["titre"], note_texte(k), k["valeur"], k["detail"]] for k in indicateurs])
 
 
 # Une capture se publie avec la page, sous ce chemin relatif : rien hors de `captures/`, aucun lien qui sortirait du QG.
@@ -533,6 +874,24 @@ def lire_permissions(permissions):
         lues.append({"qui": p.get("Qui") or "?", "nature": p.get("Nature") or "permission", "debut": debut, "fin": fin,
                      "poste": p.get("Poste") or ""})
     return lues
+
+
+def lire_arrets(arrets):
+    """Les arrêts que KoA a lus à son Journal — session tombée, arrêt ou redémarrage de WSL —, datés à la minute ; `None`
+    quand il n'en a joint aucune liste : la rapidité le dit, plutôt que de compter zéro. Même forme que les permissions."""
+    if arrets is None:
+        return None
+    if not isinstance(arrets, list) or any(not isinstance(a, dict) for a in arrets):
+        raise ValueError("les arrêts doivent être la liste qu'exporte KoA")
+    lus = []
+    for a in arrets:
+        try:
+            debut = minute(a["Debut"])
+            fin = minute(a["Fin"]) if a.get("Fin") else None
+        except (KeyError, ValueError) as erreur:
+            raise ValueError("arrêt : date illisible") from erreur
+        lus.append({"qui": a.get("Qui") or "", "nature": a.get("Nature") or "arrêt", "debut": debut, "fin": fin})
+    return lus
 
 
 # Un refus du classifieur n'arrête pas l'agent : il continue, autrement ou ailleurs, pendant que la carte attend l'humain.
@@ -937,11 +1296,12 @@ def section_illisibles(suivi):
             + tableau(["Mission", "Message", "Par"], lignes))
 
 
-def render(data, evenements=None, couts=None, permissions=None):
+def render(data, evenements=None, couts=None, permissions=None, arrets=None):
     data = lire_registre(data)
     faits = lire_evenements(evenements) if evenements is not None else None
     couts = lire_couts(couts)
     permissions = lire_permissions(permissions)
+    arrets = lire_arrets(arrets)
     missions = data["missions"]
     suivi = suivre(missions, faits or [])
     borne = max((f["quand"] for f in faits), default=None) if faits else None
@@ -1028,8 +1388,10 @@ def render(data, evenements=None, couts=None, permissions=None):
     actions = actions_du_rex(retenues)
     ids = {id(a["source"]): a["id"] for a in actions}
     avec_etat = any(a["etat"] for a in actions)
+    indicateurs = indicateurs_rex(data, retenues, missions, suivi, faits, borne, couts, attentes, arrets)
     rex = (f"# {reference('rex', nom)} — Retour d'expérience du chantier {nom}\n\n"
-           "## Actions à porter\n\n" + ("Triées par ROI, puis par gain, puis par effort. Effort et gain en minutes par "
+           "## Indicateurs\n\n" + section_indicateurs_md(indicateurs) +
+           "\n## Actions à porter\n\n" + ("Triées par ROI, puis par gain, puis par effort. Effort et gain en minutes par "
                                          "chantier : des estimations, pas des mesures.\n\n" if any(a["roi"] for a in actions) else "") +
            tableau(["Id", "Obs.", "Action", "Coût", "Effort", "Gain", "ROI"] + (["État"] if avec_etat else []),
                    [[a["id"], a["obs"], a["action"], a["cost"], estimation(a["effort_min"], a["effort"]),
@@ -1058,7 +1420,7 @@ def render(data, evenements=None, couts=None, permissions=None):
                                                           for c in autres]))
     return {"plan.md": plan, "bilan.md": bilan, "rex.md": rex, "livraison.md": livraison,
             "livraison.html": note_livraison(data),
-            "rex.html": page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes),
+            "rex.html": page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes, indicateurs),
             "suivi.html": page_suivi(data, missions, suivi, journal, borne, couts, attentes, anciennes)}
 
 
@@ -1396,7 +1758,19 @@ td details ul { margin: 4px 0 0; padding-left: 18px; }
 .barre.gain .piste i { background: var(--ok); } .barre.effort .piste i { background: #7fa8e8; }
 .barre .num { text-align: right; }
 .barre small { grid-column: 2 / 4; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
-@media (max-width: 820px) { .action { grid-template-columns: 1fr; } .action-id { grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 10px; } }
+.indicateurs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.indicateur { --note: var(--todo); background: var(--surface); border: 1px solid var(--rule); border-left: 5px solid var(--note); border-radius: 8px; padding: 14px 16px; display: grid; gap: 6px; align-content: start; min-width: 0; }
+.indicateur.note5 { --note: #6fcf8f; } .indicateur.note4 { --note: #a8e0b8; } .indicateur.note3 { --note: #e8d36a; }
+.indicateur.note2 { --note: var(--run); } .indicateur.note1 { --note: var(--hot); }
+.etoiles { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; }
+.etoiles span { color: var(--note); font-size: 22px; letter-spacing: 2px; line-height: 1; }
+.etoiles b { font: 700 15px/1 var(--mono); color: var(--note); }
+.indicateur.note0 .etoiles b { color: var(--muted); font-weight: 600; }
+.indicateur .valeur { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
+.indicateur .meta, .indicateur .note { margin: 0; overflow-wrap: anywhere; }
+.indicateur details { font-size: 12.5px; color: var(--muted); }
+.indicateur details p { margin: 6px 0 0; }
+@media (max-width: 820px) { .indicateurs { grid-template-columns: 1fr; } .action { grid-template-columns: 1fr; } .action-id { grid-auto-flow: column; justify-content: start; align-items: baseline; gap: 10px; } }
 @media (max-width: 640px) { .lignes, .cadrage { grid-template-columns: 1fr; } .freres { margin-left: 0; } }
 """
 
@@ -1907,7 +2281,33 @@ def section_actions_roi(liste, ref):
     return legende + f'<div class="actions">{"".join(cartes)}</div>' + mot_numerotees_html(liste)
 
 
-def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes):
+def cartes_indicateurs(indicateurs):
+    """EF1 : trois cartes sous le titre, avant le bandeau des chiffres. La note s'écrit en étoiles et en « n/5 », la couleur
+    ne fait que la répéter (NF2) ; sans mesure, « non mesuré » et des étoiles vides, jamais une note inventée (NF4)."""
+    if not indicateurs:
+        return ""
+    cartes = []
+    for k in indicateurs:
+        n = k["etoiles"]
+        if n is None:
+            note = ('<div class="etoiles" role="img" aria-label="non mesuré"><span aria-hidden="true">☆☆☆☆☆</span>'
+                    '<b>non mesuré</b></div>')
+        else:
+            note = (f'<div class="etoiles" role="img" aria-label="{n} sur 5"><span aria-hidden="true">{"★" * n}{"☆" * (5 - n)}</span>'
+                    f'<b>{n}/5</b></div>')
+        mentions = ([pilule("note posée par l’orchestrateur", "run")] if k["posee"] else []) + (
+            [pilule("estimation", "todo")] if k["estimation"] else [])
+        calculee = (f'<p class="note">Note calculée : {k["calculee"]}/5.</p>' if k["calculee"] else
+                    '<p class="note">Le calcul ne la mesure pas.</p>') if k["posee"] and k["calculee"] != n else ""
+        cartes.append(
+            f'<article class="indicateur note{n or 0}" id="kpi-{k["cle"]}"><span class="lbl">{h(k["titre"])}</span>{note}'
+            + (f'<div class="tickets">{"".join(mentions)}</div>' if mentions else "")
+            + f'<p class="valeur">{h(k["valeur"])}</p><p class="meta">{h(k["detail"])}</p>{calculee}'
+            f'<details><summary>Barème</summary><p class="note">{h(k["bareme"])}</p></details></article>')
+    return f'<div class="indicateurs">{"".join(cartes)}</div>'
+
+
+def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes, indicateurs=()):
     nom = data["name"]
     ref = reference("rex", nom)
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
@@ -1966,7 +2366,7 @@ def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, 
     entete = (f'<header><div class="eyebrow">Retour d’expérience · {compte(len(retenues), "observation")}, {compte(len(liste), "action")}'
               f'</div><h1>{h(nom)}</h1>{chapeau}</header>')
     bandeau = '<div class="bandeau">' + "".join(chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons, liste)) + "</div>"
-    return page_tech(f"{h(ref)} — Retour d’expérience", bande + entete + bandeau + sommaire + sections +
+    return page_tech(f"{h(ref)} — Retour d’expérience", bande + entete + cartes_indicateurs(indicateurs) + bandeau + sommaire + sections +
                      pied(ref, "Retour d’expérience", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
 
@@ -2133,6 +2533,7 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
         base=h(base), lib_en_cours=libelles_kpi[0], lib_a_venir=libelles_kpi[1],
         fait=compte["fait"], en_cours=compte["en_cours"], a_venir=compte["a_venir"], bloque=compte["bloque"], total=len(rangs),
         duree_reelle=duree_reelle, attente=attente, part_attente=h(part_attente), attend=attend, bilan=bilan_suivi(data),
+        quota=quota_suivi(data),
         sommaire=sommaire, sections=sections,
         pied=pied(nom, "Suivi de chantier", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
@@ -2188,7 +2589,7 @@ h3.vague:first-of-type {{ margin-top: 0; }}
     <div class="kpi"><span>{lib_a_venir}</span><b>{a_venir}</b></div>
     <div class="kpi"><span>Bloquées</span><b>{bloque}</b></div>
     <div class="kpi"><span>Durée réelle, en tout</span><b style="font-size:20px">{duree_reelle}</b><small>missions faites</small></div>
-    <div class="kpi"><span>Attente de l’humain</span><b style="font-size:20px">{attente}</b><small>{part_attente}</small></div>
+    <div class="kpi"><span>Attente de l’humain</span><b style="font-size:20px">{attente}</b><small>{part_attente}</small></div>{quota}
   </div>
   {sommaire}
   {sections}
@@ -2232,13 +2633,16 @@ def main(argv=None):
     p.add_argument("--couts", type=Path, help="le coût par mission relevé par KoA dans les transcripts (chantier_actualiser)")
     p.add_argument("--permissions", type=Path,
                    help="les demandes de permission que KoA a lues à son Journal pendant le chantier (chantier_actualiser)")
+    p.add_argument("--arrets", type=Path,
+                   help="les arrêts que KoA a lus à son Journal pendant le chantier : sessions tombées, WSL arrêté ou redémarré")
     a = p.parse_args(argv)
     try:
         data = json.loads(a.registry.read_text(encoding="utf-8"))
         evenements = json.loads(a.evenements.read_text(encoding="utf-8")) if a.evenements else None
         couts = json.loads(a.couts.read_text(encoding="utf-8")) if a.couts else None
         permissions = json.loads(a.permissions.read_text(encoding="utf-8")) if a.permissions else None
-        documents = render(data, evenements, couts, permissions)
+        arrets = json.loads(a.arrets.read_text(encoding="utf-8")) if a.arrets else None
+        documents = render(data, evenements, couts, permissions, arrets)
         a.output.mkdir(parents=True, exist_ok=True)
         for nom, contenu in documents.items():
             with (a.output / nom).open("w", encoding="utf-8", newline="\n") as fichier:
