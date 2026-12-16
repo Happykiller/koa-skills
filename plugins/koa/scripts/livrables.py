@@ -160,20 +160,63 @@ def lire_registre(data):
     return data
 
 
-def signaux(data):
-    """Ce que le plan doit corriger avant de partir, dit à l'orchestrateur par la réponse de chantier_actualiser.
+# Les états qu'un registre tenu sans journal donne à une mission qui n'est pas partie.
+NON_PARTIES = ("", "prévue", "à venir", "à faire", "abandonnée", "reportée")
+
+
+def lance(data, faits):
+    """Le chantier est lancé dès qu'une fiche est partie : un fait MISSION du plan au journal, ou, sans journal, une
+    mission que le registre dit partie."""
+    if faits is not None:
+        ids = {m["id"] for m in data["missions"]}
+        return any(f.get("Type") == "MISSION" and f.get("Mission") in ids for f in faits)
+    return any(str(m.get("state") or "").strip().lower() not in NON_PARTIES for m in data["missions"])
+
+
+def signaux(data, faits=None):
+    """Ce que le registre doit corriger, dit à l'orchestrateur par la réponse de chantier_actualiser.
 
     Issue 34 de KoA : la note de livraison du métier n'était pas une mission du plan. L'orchestrateur l'ajoutait après la
     mise en production — cinq fois sur un même cluster, une heure de plus la dernière —, malgré une consigne de seed et
     une mémoire : une règle que seule la prose porte s'oublie au moment du plan. Le registre la vérifie donc, à chaque
-    actualisation, comme il dit déjà une mission sans « Prévu »."""
+    actualisation, comme il dit déjà une mission sans « Prévu ».
+
+    Épic 266 de KoA, J3 (CDC-REX-1, EF9) : ce que lisent les indicateurs et les cartes d'action du REX se relève au bon
+    moment — le quota de la semaine au lancement et à la clôture, l'identifiant de chaque action, son ROI, le niveau
+    d'atteinte des défauts. Chaque signal se fait taire au registre : un relevé que l'humain n'a pas donné s'écrit
+    `null` (« demandé, pas donné »), comme un `defect_reached` vide dit « pas un défaut »."""
     actives = [m for m in data["missions"] if m.get("state") != "abandonnée"]
     dits = []
     sans_texte = sum(1 for d in data["decisions"] if not str(d.get("decision") or "").strip())
     if sans_texte:
         dits.append(f"{sans_texte} décision(s) sans texte (clé « decision ») : elles ne s'affichent ni au suivi ni au bilan.")
+    retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
+    actions = actions_du_rex(retenues)
+    # La J1 numérote à l'écran ce qui n'a pas d'identifiant, mais ce numéro bouge au rendu suivant : il se recopie.
+    posees = [f"{a['obs'] or 'O?'} → {a['id']}" for a in actions if a["numerotee"]]
+    if posees:
+        dits.append(f"Action(s) sans identifiant (action_id) : {', '.join(posees)}. Recopie ces numéros au registre : le "
+                    "rendu les pose dans l'ordre du ROI, et ils changeraient dès qu'une action plus rentable arrive.")
+    quota = data.get("quota_week") or {}
     if data.get("closed"):
+        if "end" not in quota:
+            dits.append("Quota non relevé à la clôture (quota_week.end) : demande à l'humain le pourcentage de sa semaine, "
+                        "lu à son cockpit, et l'heure du renouvellement ; sans lui, le coût du REX reste une estimation. "
+                        "S'il ne le donne pas, écris « end »: null.")
+        sans_roi = [f"{a['id']} ({a['obs'] or 'O?'})" for a in actions if not a["roi"]]
+        if sans_roi:
+            dits.append(f"Action(s) sans ROI : {', '.join(sans_roi)}. Pose roi, ou gain_min et effort_min (minutes par "
+                        "chantier) : sans eux, la carte ne se trie pas.")
+        poses = {k.get("cle") for k in data.get("kpi_rex") or []}
+        if retenues and "qualite" not in poses and not any("defect_reached" in o for o in retenues):
+            dits.append("Aucune observation ne dit son niveau d'atteinte (defect_reached) : la qualité du REX reste « non "
+                        "mesurée ». Pose-le sur chaque défaut (porte, develop, recette, metier), et \"\" sur une "
+                        "observation qui n'en est pas un.")
         return dits
+    if "start" not in quota and lance(data, faits):
+        dits.append("Quota non relevé au lancement (quota_week.start) : demande à l'humain le pourcentage de sa semaine, "
+                    "lu à son cockpit, et l'heure du renouvellement — KoA ne lit pas le compte. Sans relevé, le coût du "
+                    "REX sera une estimation. S'il ne le donne pas, écris « start »: null.")
     if data.get("delivery") is None:
         dits.append("Le registre ne dit pas si le chantier livre (delivery, au cadrage) : la mission COM ne se contrôle pas.")
     elif data["delivery"] and actives and not any(m.get("kind") == "com" for m in actives):
@@ -1348,7 +1391,7 @@ def render(data, evenements=None, couts=None, permissions=None, arrets=None):
             f"**Cadrage** : {clean(data.get('framing'))}  \n"
             f"**Équipe** : {clean(data.get('team'))}  \n"
             f"**État au** : {etat_au(borne, journal)}\n\n"
-            "## Signaux\n\n" + ("".join(f"- {clean(x)}\n" for x in signaux(data))
+            "## Signaux\n\n" + ("".join(f"- {clean(x)}\n" for x in signaux(data, faits))
                                 or "Aucun : le plan porte ce que le registre contrôle.\n") +
             "\n## Liste de départ\n\n" + depart +
             "\n## Features\n\n" + tableau(["Feature", "Branche", "Finalisation"],
@@ -2648,7 +2691,8 @@ def main(argv=None):
             with (a.output / nom).open("w", encoding="utf-8", newline="\n") as fichier:
                 fichier.write(contenu)
         # Les signaux voyagent dans la réponse : l'orchestrateur ne relit pas les vues, il lit ce que chantier_actualiser rend.
-        print(json.dumps({"documents": sorted(documents), "faits": evenements is not None, "signaux": signaux(data)}))
+        print(json.dumps({"documents": sorted(documents), "faits": evenements is not None, "signaux": signaux(
+            data, lire_evenements(evenements) if evenements is not None else None)}))
     except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError) as e:
         print(json.dumps({"erreur": str(e)}, ensure_ascii=False))
         sys.exit(2)

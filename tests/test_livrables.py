@@ -1353,3 +1353,100 @@ class IndicateursDuRex(unittest.TestCase):
                                capture_output=True, text=True, encoding="utf-8")
             self.assertEqual(0, r.returncode, r.stdout + r.stderr)
             self.assertIn("| Rapidité | ★★☆☆☆ (2/5) | 52 % du temps utile (1 h 55 / 3 h 40) |", (sortie / "rex.md").read_text(encoding="utf-8"))
+
+
+class SignauxDuRex(unittest.TestCase):
+    """Épic 266 de KoA (issue #39, CDC-REX-1, EF9, J3) : chantier_actualiser rappelle ce que le REX lira, au moment où
+    l'orchestrateur peut encore le relever — et chaque signal se tait au registre, même quand l'humain ne répond pas."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+
+    def dits(self, registre, evenements=None):
+        from livrables import lire_evenements
+        render(registre, evenements)
+        return " ".join(signaux(registre, lire_evenements(evenements) if evenements is not None else None))
+
+    def test_le_modele_complet_ne_signale_rien_en_cours_ni_clos(self):
+        self.assertEqual(self.dits(copy.deepcopy(self.registre), JOURNAL), "")
+        self.assertEqual(self.dits(dict(copy.deepcopy(self.registre), closed=True), JOURNAL), "")
+
+    def test_un_chantier_lance_sans_releve_le_reclame(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"]
+        self.assertIn("Quota non relevé au lancement (quota_week.start)", self.dits(registre, JOURNAL))
+        self.assertIn("KoA ne lit pas le compte", self.dits(copy.deepcopy(registre), JOURNAL))
+
+    def test_avant_le_lancement_rien_ne_se_reclame(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"]
+        self.assertNotIn("Quota", self.dits(copy.deepcopy(registre), []))
+        self.assertNotIn("Quota", self.dits(copy.deepcopy(registre)))
+
+    def test_sans_journal_une_mission_partie_au_registre_lance_le_chantier(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"]
+        registre["missions"][0]["state"] = "en cours"
+        self.assertIn("Quota non relevé au lancement", self.dits(registre))
+
+    def test_un_releve_refuse_s_ecrit_null_et_se_tait(self):
+        registre = copy.deepcopy(self.registre)
+        registre["quota_week"] = {"start": None}
+        self.assertEqual(self.dits(registre, JOURNAL), "")
+        self.assertIn("non mesuré", render(registre, JOURNAL)["rex.md"])
+        clos = dict(copy.deepcopy(registre), closed=True)
+        self.assertIn("Quota non relevé à la clôture (quota_week.end)", self.dits(clos, JOURNAL))
+        clos["quota_week"]["end"] = None
+        self.assertEqual(self.dits(clos, JOURNAL), "")
+
+    def test_une_action_sans_identifiant_donne_le_numero_a_recopier(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["observations"][0]["action_id"]
+        dit = self.dits(registre)
+        self.assertIn("Action(s) sans identifiant (action_id) : O1 → A4.", dit)
+        self.assertIn("A4", render(copy.deepcopy(registre))["rex.md"])
+
+    def test_au_rex_une_action_sans_roi_se_signale(self):
+        registre = dict(copy.deepcopy(self.registre), closed=True)
+        del registre["observations"][0]["gain_min"]
+        self.assertIn("Action(s) sans ROI : A1 (O1).", self.dits(registre))
+        # En cours de chantier, le ROI ne se réclame pas encore : il s'estime au REX.
+        self.assertNotIn("sans ROI", self.dits(dict(copy.deepcopy(registre), closed=False)))
+
+    def test_au_rex_des_defauts_sans_niveau_d_atteinte_se_signalent(self):
+        registre = dict(copy.deepcopy(self.registre), closed=True)
+        for o in registre["observations"]:
+            del o["defect_reached"]
+        self.assertIn("niveau d'atteinte (defect_reached)", self.dits(copy.deepcopy(registre)))
+        registre["kpi_rex"] = [{"cle": "qualite", "etoiles": 4}]
+        self.assertNotIn("defect_reached", self.dits(registre))
+
+    def test_un_registre_ancien_se_genere_et_ne_reclame_que_ce_qui_manque(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"], registre["kpi_rex"]
+        for o in registre["observations"]:
+            for cle in ("action_id", "effort", "effort_min", "gain", "gain_min", "roi", "action_state", "lost_min",
+                        "defect_reached"):
+                o.pop(cle, None)
+            for a in o.get("actions", []):
+                for cle in ("action_id", "effort", "effort_min", "gain_min", "roi"):
+                    a.pop(cle, None)
+        registre["closed"] = True
+        dit = self.dits(registre, JOURNAL)
+        for attendu in ("sans identifiant", "Quota non relevé à la clôture", "sans ROI", "defect_reached"):
+            self.assertIn(attendu, dit)
+
+    def test_la_ligne_de_commande_lit_le_lancement_au_journal(self):
+        registre = copy.deepcopy(self.registre)
+        del registre["quota_week"]
+        with tempfile.TemporaryDirectory() as d:
+            chemin, journal = Path(d) / "chantier.json", Path(d) / "evenements.json"
+            chemin.write_text(json.dumps(registre), encoding="utf-8")
+            journal.write_text(json.dumps(JOURNAL), encoding="utf-8")
+            r = subprocess.run([sys.executable, str(SCRIPT), str(chemin), "--output", d, "--evenements", str(journal)],
+                               capture_output=True, text=True, encoding="utf-8")
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertIn("Quota non relevé au lancement", " ".join(json.loads(r.stdout)["signaux"]))
+            sans = subprocess.run([sys.executable, str(SCRIPT), str(chemin), "--output", d], capture_output=True,
+                                  text=True, encoding="utf-8")
+            self.assertEqual(json.loads(sans.stdout)["signaux"], [])
