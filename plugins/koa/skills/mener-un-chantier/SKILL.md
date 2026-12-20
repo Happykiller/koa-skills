@@ -140,6 +140,10 @@ Une `CONSULTATION`, **un seul envoi** (`cantina_dire`, `a` : toutes les adresses
 Puis `cantina_attendre`, sans adresse : il rend chaque `AVIS` en entier, sans `cantina_courrier` derrière. Tu ne débats pas :
 tu consolides dans `avis.md`, et chaque contradiction devient une **décision à l'humain**, avec ses options.
 
+**`avis.md` garde le texte de chaque contrôle de revue** qu'un `AVIS` annonce : son identifiant, ce qu'il vérifie, la commande
+ou le critère. Un identifiant seul ne dit rien hors de la table, qui vit sur ce poste et ne voyage pas avec git : repris
+ailleurs, le chantier c38 du cluster A a dû reconstituer les siens.
+
 **Le tour de table n'est pas seulement consultatif : c'est un audit.** La `CONSULTATION` le demande en toutes lettres,
 et chaque `AVIS` le rend dans ses rubriques « Prêt à travailler seul » et « Mandat proposé » (format au livre
 `equipe/table`) :
@@ -263,6 +267,13 @@ refuse à l'exécutant. Rappelle-le dans chaque fiche : au chantier c30 du clust
 l'exécutant a laissé une file arrêtée 1 h 50. Te mettre en copie te réveille pour
 un message sur lequel tu n'as rien à faire. Les missions d'une vague partent ensemble. Un secret se cite par son identifiant au coffre (`coffre_lister`), jamais par sa valeur.
 L'heure de départ est celle du message : ne la note pas.
+
+**Une suite donnée à un agent est une mission, avec sa fiche**, jamais une ligne au bas d'une `RÉPONSE` (« Suite : C39Q3 »).
+Sans en-tête `MISSION` ni « Prévu », KoA ne la date pas et ne la voit pas dériver : au chantier c39, une grille confiée ainsi a
+dormi 69 min, l'agent ayant écrit « je prends » avant de finir son tour. Un agent qui prend lance le travail dans le même tour.
+
+**Le `RÉSULTAT` clôt la part de l'exécutant** : seul un refus lui revient. Il n'attend pas la `REVUE` qui accepte, et tu ne la lui
+relaies pas : une copie le réveillerait pour ne rien lui demander.
 
 **Chaque fiche nomme ses gestes délégables** (rubrique `Gestes délégables`) : ce que l'exécutant confie à un sous-agent
 moins cher, et lequel — un rejeu compté (suite, porte, régénération à sec, assembleur à sec) à `koa:rejoueur`, une
