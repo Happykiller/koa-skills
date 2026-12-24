@@ -188,6 +188,11 @@ def signaux(data, faits=None):
     actives = [m for m in data["missions"] if m.get("state") != "abandonnée"]
     dits = []
     sans_texte = sum(1 for d in data["decisions"] if not str(d.get("decision") or "").strip())
+    for a in attentes_humain(faits or []):
+        if a["cause"] == "décision" and a["fin"] is None:
+            dits.append(f"Attente de l'humain encore ouverte : n°{a['n']} de @{a['qui']}, depuis le {heure(a['debut'])}. S'il a "
+                        "répondu en dialogue, relaie-le à la table : « RÉPONSE … — l'humain a tranché (reçue à HH:MM) : … ». "
+                        "Sans ce message, le suivi affiche qu'il est attendu et le REX compte l'attente.")
     if sans_texte:
         dits.append(f"{sans_texte} décision(s) sans texte (clé « decision ») : elles ne s'affichent ni au suivi ni au bilan.")
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
@@ -518,7 +523,7 @@ def postes_perdus(missions, suivi, faits, attentes, arrets, retenues, borne):
         postes.append((f"attente de l'humain : @{a['qui']}" + (f" ({a['mission']})" if a["mission"] else ""),
                        [(a["debut"], a["fin"] or borne or a["debut"])], 0))
     for m in missions:
-        s, p = suivi[m["id"]], prevu(m)
+        s, p = suivi[m["id"]], duree_attendue(m, suivi[m["id"]])
         if s["debut"] and s["fin"] and p:
             seuil = s["debut"] + datetime.timedelta(minutes=DEPASSEMENT * p)
             if s["fin"] > seuil:
@@ -739,7 +744,7 @@ def lire_evenements(evenements):
             raise ValueError(f"événement n°{e.get('MessageId')} : date illisible") from erreur
         # Une fiche part à l'exécutant et à ses relecteurs en un envoi, une revue à l'exécutant et à
         # l'orchestrateur : une copie par destinataire, un seul fait.
-        cle = (e.get("Type"), e.get("Mission"), e.get("Auteur"), e.get("Texte"))
+        cle = (e.get("Type"), e.get("Mission"), e.get("Auteur"), e.get("Texte"), e.get("PrevuMin"))
         if cle in vus:
             continue
         vus.add(cle)
@@ -750,7 +755,7 @@ def lire_evenements(evenements):
 def suivre(missions, faits):
     """Ce que le journal dit de chaque mission : départ, revues, blocages, fin. Rien n'est déduit d'autre chose."""
     suivi = {m["id"]: {"debut": None, "fin": None, "resultats": 0, "revues": [], "illisibles": [], "blocages": [],
-                       "dernier_resultat": None, "activite": 0, "bloquee": False}
+                       "dernier_resultat": None, "activite": 0, "bloquee": False, "attendue": None}
              for m in missions}
     for f in faits:
         if f.get("Type") == "REVUE":
@@ -769,6 +774,8 @@ def suivre(missions, faits):
             continue
         if f.get("Type") == "MISSION":
             s["debut"] = s["debut"] or f["quand"]
+            if (p := f.get("PrevuMin")) and isinstance(p, int):
+                s["attendue"] = max(s["attendue"] or 0, minutes_entre(s["debut"], f["quand"]) + p)
             s["activite"] = max(s["activite"], f.get("MessageId") or 0)
         elif f.get("Type") == "RÉSULTAT":
             s["resultats"] += 1
@@ -831,7 +838,19 @@ LEVEE = "ATTENTE LEVÉE"
 LEVEE_QUI = re.compile(r"@([\w.-]+)")
 # Une QUESTION écrite après le dialogue avec l'humain porte déjà sa réponse : elle ne fait attendre personne (issue #22
 # de KoA, une attente fictive de 1 h 51 et 30 % au REX au lieu de 2 %).
+# Une réponse reçue en dialogue et relayée plus tard : « l'humain a tranché (reçue à 21:04) » date la fermeture à la réponse,
+# pas au relais (issue #49 de KoA).
+RECUE_A = re.compile(r"re[çc]ue?s?\s+à\s+(\d{1,2})\s*[:h]\s*(\d{2})\b", re.IGNORECASE)
 REPONSE_PORTEE = re.compile(r"R[ÉE]PONSE de l['’]humain", re.IGNORECASE)
+
+
+def recue_a(texte, quand):
+    """L'heure de la réponse quand le relais la dit, sinon celle du relais. Une heure plus tardive que lui est de la veille."""
+    r = RECUE_A.search(texte)
+    if not r or int(r.group(1)) > 23 or int(r.group(2)) > 59:
+        return quand
+    dite = quand.replace(hour=int(r.group(1)), minute=int(r.group(2)))
+    return dite if dite <= quand else dite - datetime.timedelta(days=1)
 
 
 def attentes_humain(faits):
@@ -878,7 +897,7 @@ def attentes_humain(faits):
             continue
         fermer(auteur, f["quand"], ["permission"])
         if HUMAIN in texte.lower() or type_ in ("CLÔTURE", "COMPTE RENDU"):
-            fermer(auteur, f["quand"], ["décision"])
+            fermer(auteur, recue_a(texte, f["quand"]), ["décision"])
         if f.get("Destinataire") == HUMAIN and type_ in ("QUESTION", "BLOCAGE"):
             a = {"qui": auteur, "cause": "décision", "mission": f.get("Mission"), "debut": f["quand"], "fin": None,
                  "n": f.get("MessageId")}
@@ -1071,6 +1090,15 @@ def prevu(mission):
     """La durée prévue de la fiche (« Prévu »), en minutes, telle que le registre la porte : rien d'autre ne l'estime."""
     valeur = mission.get("estimate_min")
     return valeur if isinstance(valeur, int) and not isinstance(valeur, bool) and valeur > 0 else None
+
+
+def duree_attendue(mission, s):
+    """Ce qu'une mission peut durer sans déborder, depuis son départ : le « Prévu » de sa fiche, à défaut celui du registre.
+
+    Une mission mise en file d'avance porte un « Prévu » cumulé (« 1 h 40, avec les deux précédentes ») : la mesurer aux 35 min
+    du registre comptait l'attente de son tour comme un dépassement, et mettait « 0 % du temps utile » à un chantier fini
+    avant l'heure (issue #48 de KoA). Une fiche renvoyée plus tard repart de son envoi. Le plan, lui, garde le registre."""
+    return s["attendue"] or prevu(mission)
 
 
 def ordre_vague(m):
@@ -1940,7 +1968,8 @@ def missions_suivies(missions, suivi, journal, borne, clos=False):
         reel = minutes_entre(s["debut"], s["fin"]) if s["debut"] and s["fin"] else None
         # Une mission en cours se mesure jusqu'au dernier fait reçu, jamais jusqu'à l'heure de génération.
         ecoule = minutes_entre(s["debut"], borne) if s["debut"] and not s["fin"] and borne and cat != "off" else None
-        rangs.append({"m": m, "s": s, "lib": lib, "cls": cls, "cat": cat, "prevu": prevu(m), "reel": reel, "ecoule": ecoule})
+        rangs.append({"m": m, "s": s, "lib": lib, "cls": cls, "cat": cat, "prevu": prevu(m), "attendue": duree_attendue(m, s),
+                      "reel": reel, "ecoule": ecoule})
     return rangs
 
 
@@ -1987,7 +2016,7 @@ def barres_du_plan(rangs, vagues, borne, clos):
             avant = [placer(d, pile + (ident,)) for d in m.get("depends_on") or [] if d in tracees and d not in pile + (ident,)]
             debut = max((b["reste"] or b["fin"] for b in avant), default=ancre)
             fin = debut + duree_prevue
-        depasse = r["ecoule"] is not None and r["prevu"] is not None and r["ecoule"] > r["prevu"]
+        depasse = r["ecoule"] is not None and r["attendue"] is not None and r["ecoule"] > r["attendue"]
         # « off » à part : une mission abandonnée ou non conclue ne se peint ni faite, ni en cours.
         classe = {"fait": "fait", "off": "off", "bloque": "hot", "a_venir": "todo"}.get(
             r["cat"], "hot" if depasse else "run")
@@ -2510,9 +2539,9 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
             note = f'<div class="note">{h(m.get("note"))}</div>' if m.get("note") else ""
             titre = f"<strong>{h(m.get('result'))}</strong>" if m.get("result") else ""
             if r["reel"] is not None:
-                mesure = colore(r["reel"], r["prevu"])
+                mesure = colore(r["reel"], r["attendue"])
             elif r["ecoule"] is not None:
-                mesure = colore(r["ecoule"], r["prevu"]) + '<div class="note">en cours</div>'
+                mesure = colore(r["ecoule"], r["attendue"]) + '<div class="note">en cours</div>'
             else:
                 mesure = "—"
             debut = heure(s["debut"]) if s["debut"] else "—"

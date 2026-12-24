@@ -1199,6 +1199,46 @@ class IndicateursDuRex(unittest.TestCase):
         self.assertIn("Perdus : reprise après refus (M1, REVUE n°6) 40 min; dérive O2 25 min; dépassement du Prévu (M1) 22 min.", r["detail"])
         self.assertNotIn("arrêt", r["detail"])                               # 20 min : le quatrième
 
+    def test_une_fiche_mise_en_file_se_mesure_a_son_prevu_cumule(self):
+        # Issue #48 de KoA : deux fiches à la même minute, 35 min chacune au registre ; la seconde attend son tour.
+        self.registre["missions"] = [{"id": "M1", "estimate_min": 35}, {"id": "M2", "estimate_min": 35}]
+        self.registre["observations"] = []
+        faits = [dict(fait(1, "MISSION", "M1", "orch", "MISSION M1 — a", "2026-11-01T10:00:00"), PrevuMin=35),
+                 dict(fait(2, "MISSION", "M2", "orch", "MISSION M2 — b", "2026-11-01T10:00:00"), PrevuMin=70),
+                 fait(3, "REVUE", "M1", "qa", f"REVUE M1 — ACCEPTÉ, sur {SHA_A}", "2026-11-01T10:35:00"),
+                 fait(4, "REVUE", "M2", "qa", f"REVUE M2 — ACCEPTÉ, sur {SHA_A}", "2026-11-01T11:10:00")]
+        self.assertNotIn("dépassement", self.indicateurs(self.registre, faits, None, [])["rapidite"]["detail"])
+        self.assertIn('<b class="duree ok">1 h 10</b>', render(self.registre, faits)["suivi.html"])
+        # Sans « Prévu » dans la fiche, le registre fait foi : 70 − 1,5 × 35.
+        nus = [{k: v for k, v in f.items() if k != "PrevuMin"} for f in faits]
+        self.assertIn("dépassement du Prévu (M2) 17 min", self.indicateurs(self.registre, nus, None, [])["rapidite"]["detail"])
+
+    def test_une_fiche_renvoyee_repart_de_son_envoi(self):
+        from livrables import duree_attendue, lire_evenements
+        faits = lire_evenements([dict(fait(1, "MISSION", "M1", "orch", "MISSION M1 — a", "2026-11-01T10:00:00"), PrevuMin=30),
+                                 dict(fait(2, "MISSION", "M1", "orch", "MISSION M1 — a", "2026-11-01T11:00:00"), PrevuMin=15)])
+        mission = {"id": "M1", "estimate_min": 40}
+        self.assertEqual(duree_attendue(mission, suivre([mission], faits)["M1"]), 75)
+
+    def test_une_reponse_relayee_ferme_l_attente_et_une_attente_ouverte_se_signale(self):
+        # Issue #49 de KoA : KoA transmet le relais, quel que soit l'en-tête de son message.
+        from livrables import attentes_humain, lire_evenements
+        question = dict(fait(1, "QUESTION", None, "orch", "QUESTION — PLAN à valider", "2026-11-01T10:00:00"), Destinataire="humain")
+
+        def relais(texte):
+            return fait(2, "RELAIS", None, "orch", texte, "2026-11-01T11:30:00")
+
+        def fin(*faits):
+            return attentes_humain(lire_evenements(list(faits)))[0]["fin"]
+
+        self.assertEqual(f"{fin(question, relais('validé par l’humain, départ vert')):%H:%M}", "11:30")
+        self.assertEqual(f"{fin(question, relais('l’humain a tranché (reçue à 10:02) : lancé')):%H:%M}", "10:02")
+        self.assertEqual(f"{fin(question, relais('l’humain a tranché (reçue à 99:02) : lancé')):%H:%M}", "11:30")
+        # Plus tôt que la question : la fermeture ne remonte pas avant l'ouverture.
+        self.assertEqual(f"{fin(question, relais('l’humain a tranché (reçue à 09:00) : lancé')):%H:%M}", "10:00")
+        self.assertTrue(any("n°1 de @orch" in s for s in signaux(self.registre, lire_evenements([question]))))
+        self.assertFalse(any("encore ouverte" in s for s in signaux(self.registre, lire_evenements([question, relais("l’humain a validé")]))))
+
     def test_rapidite_sans_les_arrets_le_dit(self):
         r = self.indicateurs(self.registre, COMPLET)["rapidite"]
         self.assertEqual(r["valeur"], "61 % du temps utile (2 h 15 / 3 h 40)")    # les 20 min de WSL ne sont pas reçues
