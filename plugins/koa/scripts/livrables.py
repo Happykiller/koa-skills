@@ -188,8 +188,17 @@ def signaux(data, faits=None):
     actives = [m for m in data["missions"] if m.get("state") != "abandonnée"]
     dits = []
     sans_texte = sum(1 for d in data["decisions"] if not str(d.get("decision") or "").strip())
+    for a in attentes_humain(faits or []):
+        if a["cause"] == "décision" and a["fin"] is None:
+            dits.append(f"Attente de l'humain encore ouverte : n°{a['n']} de @{a['qui']}, depuis le {heure(a['debut'])}. S'il a "
+                        "répondu en dialogue, relaie-le à la table : « RÉPONSE … — l'humain a tranché (reçue à HH:MM) : … ». "
+                        "Sans ce message, le suivi affiche qu'il est attendu et le REX compte l'attente.")
     if sans_texte:
         dits.append(f"{sans_texte} décision(s) sans texte (clé « decision ») : elles ne s'affichent ni au suivi ni au bilan.")
+    nus = sum(1 for r in data["risks"] if not str(r.get("signal") or "").strip() or not str(r.get("status") or "").strip())
+    if nus:
+        dits.append(f"{nus} risque(s) sans « signal » (ce qui le montrerait) ou sans « status » (ouvert, levé, survenu) : la page "
+                    "ne peut pas dire où ils en sont.")
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
     actions = actions_du_rex(retenues)
     # La J1 numérote à l'écran ce qui n'a pas d'identifiant, mais ce numéro bouge au rendu suivant : il se recopie.
@@ -518,7 +527,7 @@ def postes_perdus(missions, suivi, faits, attentes, arrets, retenues, borne):
         postes.append((f"attente de l'humain : @{a['qui']}" + (f" ({a['mission']})" if a["mission"] else ""),
                        [(a["debut"], a["fin"] or borne or a["debut"])], 0))
     for m in missions:
-        s, p = suivi[m["id"]], prevu(m)
+        s, p = suivi[m["id"]], duree_attendue(m, suivi[m["id"]])
         if s["debut"] and s["fin"] and p:
             seuil = s["debut"] + datetime.timedelta(minutes=DEPASSEMENT * p)
             if s["fin"] > seuil:
@@ -739,7 +748,7 @@ def lire_evenements(evenements):
             raise ValueError(f"événement n°{e.get('MessageId')} : date illisible") from erreur
         # Une fiche part à l'exécutant et à ses relecteurs en un envoi, une revue à l'exécutant et à
         # l'orchestrateur : une copie par destinataire, un seul fait.
-        cle = (e.get("Type"), e.get("Mission"), e.get("Auteur"), e.get("Texte"))
+        cle = (e.get("Type"), e.get("Mission"), e.get("Auteur"), e.get("Texte"), e.get("PrevuMin"))
         if cle in vus:
             continue
         vus.add(cle)
@@ -747,11 +756,16 @@ def lire_evenements(evenements):
     return faits
 
 
+DEPART = "DÉPART"
+
+
 def suivre(missions, faits):
     """Ce que le journal dit de chaque mission : départ, revues, blocages, fin. Rien n'est déduit d'autre chose."""
     suivi = {m["id"]: {"debut": None, "fin": None, "resultats": 0, "revues": [], "illisibles": [], "blocages": [],
-                       "dernier_resultat": None, "activite": 0, "bloquee": False}
+                       "dernier_resultat": None, "activite": 0, "bloquee": False, "attendue": None}
              for m in missions}
+    fiches = {f.get("Mission") for f in faits if f.get("Type") == "MISSION"}
+    executants = {m["id"]: str(m.get("owner") or "").lstrip("@") for m in missions}
     for f in faits:
         if f.get("Type") == "REVUE":
             sha = SHA.search(f.get("Texte") or "")
@@ -769,7 +783,15 @@ def suivre(missions, faits):
             continue
         if f.get("Type") == "MISSION":
             s["debut"] = s["debut"] or f["quand"]
+            if (p := f.get("PrevuMin")) and isinstance(p, int):
+                s["attendue"] = max(s["attendue"] or 0, minutes_entre(s["debut"], f["quand"]) + p)
             s["activite"] = max(s["activite"], f.get("MessageId") or 0)
+        elif f.get("Type") == DEPART:
+            # Partie sans fiche à la table (« DÉPART C44Q2 », « CONSIGNE C44D3 — … maintenant ») : au c44, le train de livraison
+            # se lisait « À venir » pendant qu'il roulait. Une fiche, quand il y en a une, reste seule à dater le départ.
+            if f["Mission"] not in fiches and not s["resultats"] and f.get("Destinataire") == executants[f["Mission"]]:
+                s["debut"] = s["debut"] or f["quand"]
+                s["activite"] = max(s["activite"], f.get("MessageId") or 0)
         elif f.get("Type") == "RÉSULTAT":
             s["resultats"] += 1
             sha = SHA.search(f.get("Texte") or "")
@@ -831,7 +853,31 @@ LEVEE = "ATTENTE LEVÉE"
 LEVEE_QUI = re.compile(r"@([\w.-]+)")
 # Une QUESTION écrite après le dialogue avec l'humain porte déjà sa réponse : elle ne fait attendre personne (issue #22
 # de KoA, une attente fictive de 1 h 51 et 30 % au REX au lieu de 2 %).
+# Une réponse reçue en dialogue et relayée plus tard : « l'humain a tranché (reçue à 21:04) » date la fermeture à la réponse,
+# pas au relais (issue #49 de KoA).
+RECUE_A = re.compile(r"re[çc]ue?s?\s+à\s+(\d{1,2})\s*[:h]\s*(\d{2})\b", re.IGNORECASE)
 REPONSE_PORTEE = re.compile(r"R[ÉE]PONSE de l['’]humain", re.IGNORECASE)
+
+
+# Nommer l'humain ferme l'attente, sauf quand le message dit que la demande part : « accord demandé à l'humain », « j'ai relancé
+# l'humain », « le point va à la file de l'humain ». Au c40, une attente de 2 h 52 s'affichait 0 h 00 (épic 286 de KoA). Exiger
+# l'inverse, une réponse en toutes lettres, cassait cinq attentes sur trente-quatre du même journal : « l'humain vient de poser… ».
+DEMANDE_EN_COURS = re.compile(r"\b(?:demand|relanc|pos|soum|transm|remont|signal|adress)\w*\b[^.;:]{0,60}?\s@?(?:l['’])?humain\b"
+                              r"|\bfile\s+de\s+l['’]humain|l['’]humain\s+n['’]a\s+pas", re.IGNORECASE)
+A_REPONDU = re.compile(r"l['’]humain\s+(?:t['’]|m['’]|nous\s+|vous\s+)?(?:a|vient)\s|\bpar\s+l['’]humain", re.IGNORECASE)
+
+
+def relaie_l_humain(texte):
+    return HUMAIN in texte.lower() and (bool(A_REPONDU.search(texte)) or not DEMANDE_EN_COURS.search(texte))
+
+
+def recue_a(texte, quand):
+    """L'heure de la réponse quand le relais la dit, sinon celle du relais. Une heure plus tardive que lui est de la veille."""
+    r = RECUE_A.search(texte)
+    if not r or int(r.group(1)) > 23 or int(r.group(2)) > 59:
+        return quand
+    dite = quand.replace(hour=int(r.group(1)), minute=int(r.group(2)))
+    return dite if dite <= quand else dite - datetime.timedelta(days=1)
 
 
 def attentes_humain(faits):
@@ -842,8 +888,8 @@ def attentes_humain(faits):
       par « ATTENTE LEVÉE — @x … » à la réponse. Un journal d'avant cette ligne se ferme au message suivant de l'agent :
       figé sur sa permission, il ne pouvait rien écrire d'autre.
     - **décision** : un agent écrit sa QUESTION ou son BLOCAGE à @humain. L'attente court jusqu'à ce que l'humain lui
-      écrive à la table, ou jusqu'à son premier message qui nomme l'humain — celui qui relaie sa réponse (« l'humain a
-      décidé… ») — ou sa clôture. Un pilote coordonne en attendant : son message suivant ne dit rien de la réponse.
+      écrive à la table, ou jusqu'à son premier message qui nomme l'humain sans dire que la demande part — celui qui relaie sa
+      réponse (« l'humain a décidé… ») — ou sa clôture. Un pilote coordonne en attendant : son message suivant ne dit rien de la réponse.
       Celle qui porte déjà « RÉPONSE de l'humain » dans le même message est close à son propre horodatage : le dialogue
       a eu lieu avant qu'elle ne s'écrive.
     Une attente encore ouverte au dernier fait a `fin` à None : elle se mesure jusqu'au dernier fait, et se dit en cours."""
@@ -877,8 +923,8 @@ def attentes_humain(faits):
                 fermer(f["Destinataire"], f["quand"], ["décision"])
             continue
         fermer(auteur, f["quand"], ["permission"])
-        if HUMAIN in texte.lower() or type_ in ("CLÔTURE", "COMPTE RENDU"):
-            fermer(auteur, f["quand"], ["décision"])
+        if relaie_l_humain(texte) or type_ in ("CLÔTURE", "COMPTE RENDU"):
+            fermer(auteur, recue_a(texte, f["quand"]), ["décision"])
         if f.get("Destinataire") == HUMAIN and type_ in ("QUESTION", "BLOCAGE"):
             a = {"qui": auteur, "cause": "décision", "mission": f.get("Mission"), "debut": f["quand"], "fin": None,
                  "n": f.get("MessageId")}
@@ -1000,6 +1046,18 @@ def debut_du_chantier(attentes, depart):
     return min([a["debut"] for a in attentes] + ([depart] if depart else []), default=None)
 
 
+def fin_du_chantier(data, suivi, borne):
+    """Clos, un chantier finit à sa dernière acceptation. Le journal, lui, continue : au c44, le ménage de la nuit faisait
+    passer la même attente de 43 % à 34 % du chantier entre le REX et le suivi, publiés à une heure d'écart."""
+    fins = [s["fin"] for s in suivi.values() if s["fin"]]
+    return max(fins) if data.get("closed") and fins else borne
+
+
+def attentes_avant(attentes, fin):
+    """Celles qui comptent dans la durée du chantier : une permission demandée après sa fin n'a rien retardé."""
+    return [a for a in attentes if fin is None or a["debut"] <= fin]
+
+
 def temps_d_attente(attentes, borne):
     """Les minutes où au moins un agent attendait l'humain : deux attentes qui se recouvrent ne comptent qu'une fois."""
     total, courant = 0, None
@@ -1057,7 +1115,8 @@ def etat(mission, s, avec_journal):
         return mission["state"]
     if s["acceptee"]:
         return "acceptée"
-    if not s["debut"]:
+    # Un RÉSULTAT sans départ connu n'est pas « à venir » : elle est partie sans que la table le dise.
+    if not s["debut"] and not s["resultats"] and not s["revues"]:
         return "prévue"
     if s["revues"]:
         return "en reprise"
@@ -1071,6 +1130,15 @@ def prevu(mission):
     """La durée prévue de la fiche (« Prévu »), en minutes, telle que le registre la porte : rien d'autre ne l'estime."""
     valeur = mission.get("estimate_min")
     return valeur if isinstance(valeur, int) and not isinstance(valeur, bool) and valeur > 0 else None
+
+
+def duree_attendue(mission, s):
+    """Ce qu'une mission peut durer sans déborder, depuis son départ : le « Prévu » de sa fiche, à défaut celui du registre.
+
+    Une mission mise en file d'avance porte un « Prévu » cumulé (« 1 h 40, avec les deux précédentes ») : la mesurer aux 35 min
+    du registre comptait l'attente de son tour comme un dépassement, et mettait « 0 % du temps utile » à un chantier fini
+    avant l'heure (issue #48 de KoA). Une fiche renvoyée plus tard repart de son envoi. Le plan, lui, garde le registre."""
+    return s["attendue"] or prevu(mission)
 
 
 def ordre_vague(m):
@@ -1275,11 +1343,12 @@ def ligne_niveaux(missions, couts):
              f"{len(visees)} / {len(ecarts)}" + (f" ({', '.join(ecarts)})" if ecarts else "")]]
 
 
-def lignes_attente(faits, attentes, depart=None):
-    """La part du chantier passée à attendre l'humain, de son début — cadrage compris — au dernier fait."""
+def lignes_attente(faits, attentes, depart=None, fin=None):
+    """La part du chantier passée à attendre l'humain, de son début — cadrage compris — à sa fin, ou au dernier fait."""
     if not faits:
         return [["Attente de l'humain", "aucun fait"]]
-    borne = max(f["quand"] for f in faits)
+    borne = fin or max(f["quand"] for f in faits)
+    attentes = attentes_avant(attentes, borne)
     debut = debut_du_chantier(attentes, depart) or min(f["quand"] for f in faits)
     attendu, etendue = temps_d_attente(attentes, borne), minutes_entre(debut, borne)
     depuis = "depuis le premier départ" if depart and debut >= depart else "depuis le cadrage" if depart else "depuis le premier fait"
@@ -1302,14 +1371,14 @@ def attente_apres_lancement(attentes, depart, borne):
     return temps_d_attente([dict(a, debut=max(a["debut"], depart)) for a in attentes if (a["fin"] or borne) > depart], borne)
 
 
-def mesures(missions, suivi, faits, couts=None, attentes=()):
+def mesures(missions, suivi, faits, couts=None, attentes=(), fin=None):
     """Ce qui se compare d'un chantier à l'autre ; sans journal, rien n'est mesuré, et c'est dit."""
     if faits is None:
         return "Pas mesuré : la génération n'a pas reçu le journal de la Cantina.\n"
-    return tableau(["Mesure", "Valeur"], lignes_mesures(missions, suivi, faits, couts, attentes))
+    return tableau(["Mesure", "Valeur"], lignes_mesures(missions, suivi, faits, couts, attentes, fin))
 
 
-def lignes_mesures(missions, suivi, faits, couts=None, attentes=()):
+def lignes_mesures(missions, suivi, faits, couts=None, attentes=(), fin=None):
     jalons = [m for m in missions if m["id"].startswith("I")]
     debuts = [s["debut"] for s in suivi.values() if s["debut"]]
     fins = [s["fin"] for s in suivi.values() if s["fin"]]
@@ -1320,7 +1389,7 @@ def lignes_mesures(missions, suivi, faits, couts=None, attentes=()):
         ["Blocages remontés", str(sum(len(s["blocages"]) for s in suivi.values()))],
         ["Jalons d'intégration / ayant trouvé un défaut", f"{len(jalons)} / {defauts}"],
         ["Du premier départ à la dernière acceptation", duree(min(debuts), max(fins)) if debuts and fins else PAS_MESURE],
-        *lignes_attente(faits, attentes, min(debuts) if debuts else None),
+        *lignes_attente(faits, attentes, min(debuts) if debuts else None, fin),
         *lignes_cout_total(couts),
         *ligne_niveaux(missions, couts),
     ]
@@ -1447,7 +1516,7 @@ def render(data, evenements=None, couts=None, permissions=None, arrets=None):
                                             for o in retenues]) +
            "\n## Doublons écartés\n\n" + tableau(["Id", "Doublon de"], [[o.get("id"), o["duplicate_of"]] for o in doublons]) +
            "\n## Attentes de l'humain\n\n" + section_attentes(attentes, borne, journal, permissions, anciennes) +
-           "\n## Mesures du chantier\n\n" + mesures(missions, suivi, faits, couts, attentes))
+           "\n## Mesures du chantier\n\n" + mesures(missions, suivi, faits, couts, attentes, fin_du_chantier(data, suivi, borne)))
 
     # La note de livraison se lit sans savoir ce qu'est un SHA : seule la déclaration « delivered », posée après la
     # livraison effective, fait passer une capacité dans « disponible ».
@@ -1497,6 +1566,9 @@ def encart(kind, texte):
     return f'<div class="encart {kind}"><p class="etiq">{ETIQUETTES[kind]}</p><p>{texte}</p></div>'
 
 
+RIEN = re.compile(r"(?:aucune?|rien|néant|—|-)\s*\.?", re.IGNORECASE)
+
+
 def geste(c, numero):
     """Un geste de « Ce qui change pour vous » : qui, les étapes, la capture. Une capture absente se dit (loi 4)."""
     morceaux = []
@@ -1514,10 +1586,13 @@ def geste(c, numero):
         morceaux.append(encart("attention", f"Pas de capture : {t(c.get('no_screenshot')) or 'non renseigné'}."))
     for e in c["notes"]:
         morceaux.append(encart(e["kind"], t(e.get("text"))))
-    pieds = [f"<strong>{libelle} :</strong> {t(c.get(cle))}" for cle, libelle in
-             (("rules", "Règles"), ("limits", "Limites"), ("prerequisites", "Prérequis")) if c.get(cle)]
-    if pieds:
-        morceaux.append('<p class="pied">' + " · ".join(pieds) + "</p>")
+    # Chacun sa ligne, et les limites en encart : en petit gris au bout d'un paragraphe, « 1 500 est lu comme 1 et 500 » ne se
+    # voyait pas. « Aucun. » n'apprend rien à personne.
+    for cle, libelle in (("rules", "Règles"), ("prerequisites", "Prérequis")):
+        if c.get(cle) and not RIEN.fullmatch(str(c[cle]).strip()):
+            morceaux.append(f'<p class="pied"><strong>{libelle} :</strong> {t(c[cle])}</p>')
+    if c.get("limits") and not RIEN.fullmatch(str(c["limits"]).strip()):
+        morceaux.append(f'<div class="encart attention"><p class="etiq">À savoir</p><p>{t(c["limits"])}</p></div>')
     return "".join(morceaux)
 
 
@@ -1536,7 +1611,7 @@ def note_livraison(data):
         points.insert(0, "<li><strong>Rien n’est encore livré</strong> : cette note se complète à la livraison.</li>")
     verifie = (f'<p>{t(note["verified"])}</p>' if note.get("verified")
                else f'<p class="non-renseigne">Ce qui a été vérifié, où et avec quels comptes : {NON_RENSEIGNE.lower()}.</p>')
-    section("En bref", (f"<ul>{''.join(points)}</ul>" if points else "") + verifie)
+    section("En bref", f"<ul>{''.join(points)}</ul>" if points else verifie)
     if livrees:
         corps = []
         for c in livrees:
@@ -1554,10 +1629,15 @@ def note_livraison(data):
             f"<li><strong>{t(c.get('name'))}</strong> — {t(libelles.get(c.get('state'), c.get('state') or 'non livrée'))}"
             + (f" : {t(c['limits'])}" if c.get("limits") else "") + "</li>" for c in autres) + "</ul>")
     else:
-        section("Ce qui n’est pas encore là", "<p>Tout ce qui était prévu est livré.</p>")
+        section("Ce qui n’est pas encore là", "<p>Tout ce qui était prévu est livré." + (" Les limites connues sont signalées « À savoir », sous chaque geste."
+                                                       if any(c.get("limits") and not RIEN.fullmatch(str(c["limits"]).strip())
+                                                              for c in livrees) else "") + "</p>")
     if note["next"]:
         section("Et ensuite", "<ul>" + "".join(f"<li>{t(n)}</li>" for n in note["next"] if n) + "</ul>")
 
+    # Ce qui a été vérifié vient en dernier : vingt lignes serrées sous « En bref » arrêtaient le lecteur avant ce qui change pour lui.
+    if points:
+        section("Ce qui a été vérifié", verifie)
     ref = t(reference("livraison", data["name"]))
     meta = f'<li class="ref">Réf. <code>{ref}</code></li>' + "".join(f"<li>{v}</li>" for v in (t(note.get("date")),
                                              f"Pour : {t(data['audience'])}" if data.get("audience") else "") if v)
@@ -1940,7 +2020,8 @@ def missions_suivies(missions, suivi, journal, borne, clos=False):
         reel = minutes_entre(s["debut"], s["fin"]) if s["debut"] and s["fin"] else None
         # Une mission en cours se mesure jusqu'au dernier fait reçu, jamais jusqu'à l'heure de génération.
         ecoule = minutes_entre(s["debut"], borne) if s["debut"] and not s["fin"] and borne and cat != "off" else None
-        rangs.append({"m": m, "s": s, "lib": lib, "cls": cls, "cat": cat, "prevu": prevu(m), "reel": reel, "ecoule": ecoule})
+        rangs.append({"m": m, "s": s, "lib": lib, "cls": cls, "cat": cat, "prevu": prevu(m), "attendue": duree_attendue(m, s),
+                      "reel": reel, "ecoule": ecoule})
     return rangs
 
 
@@ -1970,8 +2051,16 @@ def barres_du_plan(rangs, vagues, borne, clos):
         m, s = r["m"], r["s"]
         duree_prevue = datetime.timedelta(minutes=r["prevu"] or PREVU_PAR_DEFAUT)
         reste = None
+        # Le premier signe d'une mission partie sans que la table le dise : son RÉSULTAT, ou sa REVUE.
+        signes = ([s["dernier_resultat"]["quand"]] if s["dernier_resultat"] else []) + [x["quand"] for x in s["revues"]]
         if s["debut"] and s["fin"]:
             debut, fin = s["debut"], max(s["fin"], s["debut"] + UNE_MINUTE)
+        elif s["fin"] or (signes and not s["debut"]):
+            # Sa fin est écrite, pas son départ : la barre finit où elle a fini, jamais à une durée prévue. Le c44 dessinait
+            # son train de livraison onze minutes trop long, et l'infobulle le disait « Faite · pas partie ».
+            fin = s["fin"] or max(borne, min(signes))
+            avant = [placer(d, pile + (ident,))["fin"] for d in m.get("depends_on") or [] if d in tracees and d not in pile + (ident,)]
+            debut = min(max(avant, default=min(signes + [fin])), min(signes + [fin]), fin - UNE_MINUTE)
         elif s["debut"] and r["cat"] == "off":
             # Non conclue : de son départ à son dernier signe de vie, sans la prolonger jusqu'à une fin prévue.
             dernier = max([s["debut"]] + [x["quand"] for x in s["revues"]]
@@ -1985,14 +2074,16 @@ def barres_du_plan(rangs, vagues, borne, clos):
         else:
             # Une dépendance circulaire ne se suit pas : la mission part au dernier fait plutôt que de boucler.
             avant = [placer(d, pile + (ident,)) for d in m.get("depends_on") or [] if d in tracees and d not in pile + (ident,)]
-            debut = max((b["reste"] or b["fin"] for b in avant), default=ancre)
+            # Jamais avant le dernier fait reçu : ce qui n'est pas parti ne peut pas être commencé dans le passé.
+            debut = max([b["reste"] or b["fin"] for b in avant] + [ancre])
             fin = debut + duree_prevue
-        depasse = r["ecoule"] is not None and r["prevu"] is not None and r["ecoule"] > r["prevu"]
+        depasse = r["ecoule"] is not None and r["attendue"] is not None and r["ecoule"] > r["attendue"]
         # « off » à part : une mission abandonnée ou non conclue ne se peint ni faite, ni en cours.
         classe = {"fait": "fait", "off": "off", "bloque": "hot", "a_venir": "todo"}.get(
             r["cat"], "hot" if depasse else "run")
         places[ident] = {"id": ident, "titre": str(m.get("result") or ""), "classe": classe, "lib": r["lib"],
                          "debut": debut, "fin": fin, "reste": reste, "depart": bool(s["debut"]),
+                         "muette": not s["debut"] and bool(s["fin"] or signes),
                          "apres": [d for d in m.get("depends_on") or [] if d in tracees],
                          "section": vagues.get(str(m.get("wave"))) or f"Vague {m.get('wave')}", "ordre": ordre_vague(m)}
         return places[ident]
@@ -2065,19 +2156,31 @@ def gantt_suivi(rangs, vagues, borne, attentes=(), clos=False, anciennes=()):
             corps.append(f'<div class="g-section">{h(section)}</div>')
         if b["depart"]:
             periode = f"{quand(b['debut'])} → {quand(b['fin'])}" + (f", prévue jusqu’à {quand(b['reste'])}" if b["reste"] else "")
+        elif b["muette"]:
+            periode = f"départ non dit à la table → {quand(b['fin'])}"
         else:
             periode = f"pas partie, {duree_minutes(minutes_entre(b['debut'], b['fin']))} prévues" + (
                 f", après {', '.join(b['apres'])}" if b["apres"] else "")
         corps.append(ligne(b["id"], b["id"], b["titre"], b["classe"], b["debut"], b["fin"],
                            f"{b['id']} · {b['lib']} · {periode}", b["reste"]))
     if retenues:
+        # Une ligne par cause, pas par attente : au c40, vingt-huit lignes d'une barre chacune, dont dix de moins d'une minute,
+        # poussaient le reste de la page. Le détail est au bloc des attentes, et au survol.
         corps.append('<div class="g-section">Attente de l’humain</div>')
-        for a in retenues:
-            nom = f"{a['qui']} · {a['cause']}" + (f" · {a['mission']}" if a["mission"] else "")
-            fin = f"{quand(a['fin'])}" if a["fin"] else "en cours"
-            corps.append(ligne(f"H{a['i']}", a["qui"], f"{a['cause']}" + (f" · {a['mission']}" if a["mission"] else ""),
-                               "attente", a["debut_trace"], a["fin_trace"],
-                               f"{nom} · {quand(a['debut'])} → {fin} · {duree(a['debut'], a['fin'] or borne)}"))
+        for cause, libelle in (("décision", "Décisions"), ("permission", "Permissions")):
+            siennes = [a for a in retenues if a["cause"] == cause]
+            if not siennes:
+                continue
+            traits = ""
+            for a in siennes:
+                nom = f"{a['qui']} · {a['cause']}" + (f" · {a['mission']}" if a["mission"] else "")
+                fin = f"{quand(a['fin'])}" if a["fin"] else "en cours"
+                infobulle = f"{nom} · {quand(a['debut'])} → {fin} · {duree(a['debut'], a['fin'] or borne)}"
+                traits += (f'<i class="g-barre attente" data-id="H{a["i"]}" data-etat="attente" data-debut="{a["debut_trace"]:%Y-%m-%dT%H:%M}" '
+                           f'data-fin="{a["fin_trace"]:%Y-%m-%dT%H:%M}" style="left:{x(a["debut_trace"])};'
+                           f'width:{large(a["debut_trace"], a["fin_trace"])}" title="{h(infobulle)}"></i>')
+            corps.append(f'<div class="g-ligne"><div class="g-nom"><b>{libelle}</b> {compte(len(siennes), "attente")}</div>'
+                         f'<div class="g-piste">{traits}</div></div>')
 
     axe = "".join(f'<span style="left:{x(t)}">{h(texte)}</span>' for t, texte in marques)
     grille = "".join(f'<i style="left:{x(t)}"></i>' for t, _ in marques)
@@ -2114,8 +2217,8 @@ def couts_suivi(missions, couts):
             "agent a envoyé ou reçu. « hors mission » : prise de poste, coordination, finalisation et clôture. « Visé » : le modèle "
             "et l'effort que le plan choisissait ; « écart » quand la mission a tourné à un autre niveau.")
     if etrangeres:
-        note += (f" « hors du plan » : {h(', '.join(etrangeres))}, des missions que ce registre ne porte pas — le plus souvent "
-                 "d'un autre chantier à la même table ; le détail est à plan.md.")
+        note += (f" « hors du plan » : {h(', '.join(etrangeres))}, des missions que ce registre ne porte pas — le cadrage, "
+                 "l'audit de départ, ou un autre chantier à la même table ; le détail est à plan.md.")
     if couts.get("NonMesures"):
         note += f" Transcript non lu, ces chiffres sont donc des minimums : {h(couts['NonMesures'])}."
     return ('<div class="cadre"><table class="serre"><thead><tr><th>Mission</th><th>Modèle</th><th>Effort</th><th>Tours</th>'
@@ -2187,19 +2290,24 @@ def etat_risque(statut, clos):
     return pilule(texte, "todo")
 
 
-def attente_suivi(attentes, borne, journal, premier, anciennes=()):
+def attente_suivi(attentes, borne, journal, premier, anciennes=(), fin=None):
     """Le bandeau et le bloc des attentes de l'humain. Une attente ouverte se dit en tête : c'est l'humain qui lit la page,
     et c'est lui que l'équipe attend."""
     if not journal:
         return "pas mesurée", "", "<li>Pas mesuré.</li>", ""
-    attendu = temps_d_attente(attentes, borne)
+    fin = fin or borne
+    attendu = temps_d_attente(attentes_avant(attentes, fin), fin)
     debut = debut_du_chantier(attentes, premier) if premier else None
-    etendue = minutes_entre(debut, borne) if debut and borne else 0
+    etendue = minutes_entre(debut, fin) if debut and fin else 0
+    # Une boîte acceptée dans la minute n'a fait attendre personne : elle se compte, sans prendre une ligne « 0 h 00 ».
+    breves = [a for a in attentes if a["fin"] and minutes_entre(a["debut"], a["fin"]) < 1]
     part = f"{round(100 * attendu / etendue)} % du chantier" if etendue else "rien à rapporter"
     items = puces([f"<b>{h(a['qui'])}</b> · {h(a['cause'])}{' · ' + h(a['mission']) if a['mission'] else ''} · "
                    f"{h(heure(a['debut']))} → {h(heure(a['fin'])) if a['fin'] else 'en cours'} · "
                    f"{h(duree(a['debut'], a['fin'] or borne))} <span class=\"mono\">({h(source_attente(a))})</span>"
-                   for a in attentes], "Personne n'a attendu l'humain.")
+                   for a in attentes if a not in breves], "Personne n'a attendu l'humain.")
+    if breves:
+        items += f'<li class="note">Et {compte(len(breves), "attente")} de moins d’une minute.</li>'
     if anciennes:
         items += f'<li class="note">{h(mot_anciennes(anciennes))}</li>'
     ouvertes = [a for a in attentes if not a["fin"]]
@@ -2353,6 +2461,7 @@ def cartes_indicateurs(indicateurs):
 def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, anciennes, indicateurs=()):
     nom = data["name"]
     ref = reference("rex", nom)
+    fin = fin_du_chantier(data, suivi, borne)
     retenues = [o for o in data["observations"] if not o.get("duplicate_of")]
     doublons = [o for o in data["observations"] if o.get("duplicate_of")]
     liste = actions_du_rex(retenues)
@@ -2389,13 +2498,13 @@ def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, 
     if doublons:
         cartes += ('<p class="meta">Doublons écartés : ' + ", ".join(f"{h(o.get('id'))} (de {h(o['duplicate_of'])})" for o in doublons)
                    + ".</p>")
-    observations = ((f'<p class="meta">Dans l\'ordre du registre, la plus coûteuse en tête. Dans une remarque, citez le REX et '
+    observations = ((f'<p class="meta">Dans l\'ordre du registre. Dans une remarque, citez le REX et '
                      f'l\'observation : « {h(ref)} / {h(retenues[0].get("id") or "O1")} ».</p><div class="cartes">{cartes}</div>')
                     if retenues else '<p class="meta">Aucune observation au registre : le chantier n\'est pas encore clos.</p>')
     mesures_rex = ('<p class="meta">Pas mesuré : la génération n\'a pas reçu le journal de la Cantina.</p>' if faits is None else
                    '<div class="cadre"><table class="serre"><thead><tr><th>Mesure</th><th>Valeur</th></tr></thead><tbody>'
                    + "".join(f'<tr><td>{h(m)}</td><td class="mono">{h(v)}</td></tr>'
-                             for m, v in lignes_mesures(missions, suivi, faits, couts, attentes)) + "</tbody></table></div>")
+                             for m, v in lignes_mesures(missions, suivi, faits, couts, attentes, fin)) + "</tbody></table></div>")
     sommaire, sections = sections_numerotees([
         ("actions", "Actions à porter", actions),
         ("observations", "Observations", observations),
@@ -2408,7 +2517,8 @@ def page_rex(data, missions, suivi, faits, borne, couts, attentes, permissions, 
     chapeau = f'<p class="chapeau">{h(data["rex_summary"])}</p>' if data.get("rex_summary") else ""
     entete = (f'<header><div class="eyebrow">Retour d’expérience · {compte(len(retenues), "observation")}, {compte(len(liste), "action")}'
               f'</div><h1>{h(nom)}</h1>{chapeau}</header>')
-    bandeau = '<div class="bandeau">' + "".join(chiffres_rex(missions, suivi, faits, borne, couts, attentes, retenues, doublons, liste)) + "</div>"
+    bandeau = ('<div class="bandeau">' + "".join(chiffres_rex(missions, suivi, faits, fin, couts, attentes_avant(attentes, fin), retenues,
+                                                              doublons, liste)) + "</div>")
     return page_tech(f"{h(ref)} — Retour d’expérience", bande + entete + cartes_indicateurs(indicateurs) + bandeau + sommaire + sections +
                      pied(ref, "Retour d’expérience", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
@@ -2456,6 +2566,43 @@ def bilan_suivi(data):
             f"<section><h2>Ce que l’équipe a résolu seule</h2>{resolus}</section>"
             f"<section><h2>File de l’humain</h2>{file_humain}</section>"
             f"<section><h2>Retour d’expérience</h2>{rex}</section>")
+
+
+# L'identifiant de conversation et le poste servent à reprendre un agent, au registre. À l'écran, ils noyaient l'équipe.
+CONVERSATION = re.compile(r",?\s*conversation\s+[0-9a-f]{8}-[0-9a-f-]{27}(?:\s*\(poste [^)]*\))?", re.IGNORECASE)
+
+
+def en_ce_moment(data, rangs, journal, borne):
+    """Ce que l'humain vient chercher en ouvrant la page pendant le chantier : qui fait quoi, depuis quand ; ce qui peut partir ;
+    ce qui vient de finir ; ce qui l'attend, lui. Tout y était, réparti entre un Gantt et des tables de plusieurs écrans
+    (épic 286 de KoA). Clos, le bilan tient ce rôle."""
+    if data.get("closed") or not journal:
+        return ""
+    faites = {r["m"]["id"] for r in rangs if r["cat"] == "fait"}
+    connues = {r["m"]["id"] for r in rangs}
+
+    def ligne(r, qui, fin):
+        return (f'<li><span class="pill {r["cls"]}">{h(r["lib"])}</span> <b class="mono">{h(r["m"]["id"])}</b> '
+                f'<span class="quoi">{h(r["m"].get("result"))}</span><span class="qui">{h(qui)}{" · " if qui and fin else ""}{fin}</span></li>')
+
+    cours = []
+    for r in sorted((r for r in rangs if r["cat"] in ("en_cours", "bloque")), key=lambda r: (r["cat"] != "bloque", ordre_vague(r["m"]))):
+        # En revue, c'est le relecteur qui tient la mission, pas son exécutant.
+        qui = r["m"].get("reviewers") if r["lib"].startswith("En revue") and r["m"].get("reviewers") else r["m"].get("owner")
+        depuis = (f'depuis {colore(r["ecoule"], r["attendue"])}' + (f', prévu {duree_minutes(r["attendue"])}' if r["attendue"] else "")
+                  if r["ecoule"] is not None else "départ non dit à la table")
+        cours.append(ligne(r, ", ".join(qui) if isinstance(qui, list) else qui, depuis))
+    pretes = [ligne(r, r["m"].get("owner"), "") for r in sorted((r for r in rangs if r["cat"] == "a_venir"), key=lambda r: ordre_vague(r["m"]))
+              if all(d in faites or d not in connues for d in r["m"].get("depends_on") or [])]
+    finies = [ligne(r, r["m"].get("owner"), f"à {r['s']['fin']:%H:%M}") for r in
+              sorted((r for r in rangs if r["cat"] == "fait" and r["s"]["fin"]), key=lambda r: r["s"]["fin"], reverse=True)[:3]]
+    gestes = [f'<li><b>{h(q.get("gesture"))}</b>' + (f'<div class="note">{h(q.get("how"))}</div>' if q.get("how") else "") + "</li>"
+              for q in data["human_queue"] if q.get("gesture")]
+    blocs = [("En cours", cours, "Aucune mission en cours."), ("Peut partir", pretes, ""), ("Vient de finir", finies, ""),
+             ("Pour toi, sans urgence", gestes, "")]
+    corps = "".join(f"<h3>{t}</h3>" + (f'<ul class="fil">{"".join(l)}</ul>' if l else f'<p class="meta">{vide}</p>')
+                    for t, l, vide in blocs if l or vide)
+    return f'<section id="maintenant" class="bloc maintenant"><h2>En ce moment</h2>{corps}</section>'
 
 
 def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), anciennes=()):
@@ -2510,9 +2657,9 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
             note = f'<div class="note">{h(m.get("note"))}</div>' if m.get("note") else ""
             titre = f"<strong>{h(m.get('result'))}</strong>" if m.get("result") else ""
             if r["reel"] is not None:
-                mesure = colore(r["reel"], r["prevu"])
+                mesure = colore(r["reel"], r["attendue"])
             elif r["ecoule"] is not None:
-                mesure = colore(r["ecoule"], r["prevu"]) + '<div class="note">en cours</div>'
+                mesure = colore(r["ecoule"], r["attendue"]) + '<div class="note">en cours</div>'
             else:
                 mesure = "—"
             debut = heure(s["debut"]) if s["debut"] else "—"
@@ -2537,29 +2684,37 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
     jalons = puces([f'<span class="pill {r["cls"]}">{h(r["lib"])}</span> <b>{h(r["m"]["id"])}</b> {h(r["m"].get("result"))}'
                     for r in rangs if r["m"]["id"].startswith("I")], "Aucun jalon d'intégration au plan.")
     equipe = data.get("team")
-    equipe = puces([h(x) for x in equipe] if isinstance(equipe, list) else [h(equipe)] if equipe else [], "Non renseignée.")
+    equipe = puces([h(CONVERSATION.sub("", str(x))) for x in (equipe if isinstance(equipe, list) else [equipe] if equipe else [])],
+                   "Non renseignée.")
     # Une décision sans texte ne se rend pas : au c33, cinq puces vides fermaient la liste. Le registre le signale (signaux).
     decisions = puces([h(d["decision"]) + (f'<div class="note">{h(d.get("reason"))}</div>' if d.get("reason") else "")
                        for d in data["decisions"] if d.get("decision")], "Aucune.")
     a_suivre = liste_repliee([h(x) for x in data["follow_up"] if str(x).strip()], "Rien pour l'instant.")
     clos = bool(data.get("closed"))
-    risques = ('<div class="cadre"><table class="serre"><thead><tr><th>Risque</th><th>Ce qui le montrerait</th><th>État</th>'
-               "</tr></thead><tbody>" + "".join(f"<tr><td>{h(x.get('risk'))}</td><td>{h(x.get('signal'))}</td>"
-                                                 f"<td>{etat_risque(x.get('status'), clos)}</td></tr>" for x in data["risks"])
+    # Une colonne que le registre ne remplit pas ne s'affiche pas : au c44, « Ce qui le montrerait » et « État » étaient vides
+    # sur toutes les lignes. Le manque se dit à l'orchestrateur (signaux), pas à l'humain.
+    col_signal, col_etat = (any(str(x.get(c) or "").strip() for x in data["risks"]) for c in ("signal", "status"))
+    risques = ('<div class="cadre"><table class="serre"><thead><tr><th>Risque</th>'
+               + ("<th>Ce qui le montrerait</th>" if col_signal else "") + ("<th>État</th>" if col_etat else "")
+               + "</tr></thead><tbody>" + "".join(f"<tr><td>{h(x.get('risk'))}</td>"
+                                                   + (f"<td>{h(x.get('signal'))}</td>" if col_signal else "")
+                                                   + (f"<td>{etat_risque(x.get('status'), clos)}</td>" if col_etat else "") + "</tr>"
+                                                   for x in data["risks"])
                + "</tbody></table></div>") if data["risks"] else '<p class="meta">Aucun.</p>'
 
     cadrage = [("Résultat attendu", data.get("result") or NON_RENSEIGNE), ("Fini quand", data.get("done_when") or NON_RENSEIGNE),
                ("Hors périmètre", data.get("out_of_scope"))]
     meta = '<dl class="cadrage">' + "".join(f"<dt>{t}</dt><dd>{h(v)}</dd>" for t, v in cadrage if v) + "</dl>"
     premier = min((r["s"]["debut"] for r in rangs if r["s"]["debut"]), default=None)
+    fin = fin_du_chantier(data, suivi, borne)
     nom = data["name"]
     fraicheur = indicateur_fraicheur(borne, journal, premier, f'<span class="ref">{h(nom)}</span><span>Suivi de chantier</span>',
                                      freres_du_chantier(data, "suivi"))
-    attente, part_attente, attentes_li, attend = attente_suivi(attentes, borne, journal, premier, anciennes)
+    attente, part_attente, attentes_li, attend = attente_suivi(attentes, borne, journal, premier, anciennes, fin)
     sans_date = "" if borne else ('<p class="meta">Aucune mission partie : le Gantt montre l\'enchaînement prévu, '
                                   "sans date réelle.</p>")
     sommaire, sections = sections_numerotees([
-        ("gantt", "Gantt", gantt_suivi(rangs, vagues, borne, attentes, clos=clos, anciennes=anciennes) + sans_date),
+        ("gantt", "Gantt", gantt_suivi(rangs, vagues, fin, attentes_avant(attentes, fin), clos=clos, anciennes=anciennes) + sans_date),
         ("missions", "Missions", "".join(tables) or '<p class="meta">Aucune mission au plan.</p>'),
         ("couts", "Coût par mission", couts_suivi(missions, couts)),
         ("equipe", "Blocages, attentes et équipe",
@@ -2576,7 +2731,7 @@ def page_suivi(data, missions, suivi, journal, borne, couts, attentes=(), ancien
         base=h(base), lib_en_cours=libelles_kpi[0], lib_a_venir=libelles_kpi[1],
         fait=compte["fait"], en_cours=compte["en_cours"], a_venir=compte["a_venir"], bloque=compte["bloque"], total=len(rangs),
         duree_reelle=duree_reelle, attente=attente, part_attente=h(part_attente), attend=attend, bilan=bilan_suivi(data),
-        quota=quota_suivi(data),
+        quota=quota_suivi(data), maintenant=en_ce_moment(data, rangs, journal, borne),
         sommaire=sommaire, sections=sections,
         pied=pied(nom, "Suivi de chantier", "rendu par koa-skills depuis chantier.json et le journal de la Cantina"))
 
@@ -2590,8 +2745,18 @@ GABARIT_SUIVI = """<!doctype html>
 .colonnes + .bloc {{ margin-top: 16px; }}
 h3.vague {{ margin: 22px 0 8px; font-size: 14.5px; color: var(--accent-clair); }}
 h3.vague:first-of-type {{ margin-top: 0; }}
-.barre {{ height: 6px; border-radius: 3px; background: var(--todo-bg); overflow: hidden; margin-top: 6px; }}
-.barre i {{ display: block; height: 100%; background: var(--accent); }}
+.avance {{ height: 6px; border-radius: 3px; background: var(--todo-bg); overflow: hidden; margin-top: 6px; }}
+.avance i {{ display: block; height: 100%; background: var(--accent); }}
+@media (min-width: 900px) {{ .bandeau {{ grid-template-columns: repeat(4, minmax(0, 1fr)); }} }}
+.maintenant {{ border-left: 5px solid var(--accent); gap: 6px; }}
+.maintenant h2 {{ margin: 0; }}
+.maintenant h3 {{ margin: 10px 0 0; font-size: 13px; color: var(--muted); }}
+.bloc ul.fil {{ list-style: none; padding: 0; gap: 0; font-size: 14.5px; }}
+.fil li {{ display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; padding: 7px 0; border-top: 1px solid var(--rule); }}
+.fil li:first-child {{ border-top: 0; }}
+.fil .quoi {{ flex: 1 1 320px; }}
+.fil .qui {{ color: var(--muted); font-size: 13.5px; }}
+.fil .note {{ flex-basis: 100%; }}
 .gantt {{ --g-nom: clamp(170px, 30%, 320px); min-width: 760px; padding-right: 28px; font-size: 12.5px; }}
 .g-ligne {{ display: grid; grid-template-columns: var(--g-nom) 1fr; align-items: center; min-height: 26px; }}
 .g-nom {{ white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-right: 12px; color: var(--fg); }}
@@ -2626,7 +2791,7 @@ h3.vague:first-of-type {{ margin-top: 0; }}
   </header>
   {bilan}
   <div class="bandeau">
-    <div class="kpi"><span>Avancement</span><b>{avance} %</b><div class="barre"><i style="width: {avance}%"></i></div><small>{base}</small></div>
+    <div class="kpi"><span>Avancement</span><b>{avance} %</b><div class="avance"><i style="width: {avance}%"></i></div><small>{base}</small></div>
     <div class="kpi"><span>Faites</span><b>{fait}</b><small>sur {total}</small></div>
     <div class="kpi"><span>{lib_en_cours}</span><b>{en_cours}</b></div>
     <div class="kpi"><span>{lib_a_venir}</span><b>{a_venir}</b></div>
@@ -2634,6 +2799,7 @@ h3.vague:first-of-type {{ margin-top: 0; }}
     <div class="kpi"><span>Durée réelle, en tout</span><b style="font-size:20px">{duree_reelle}</b><small>missions faites</small></div>
     <div class="kpi"><span>Attente de l’humain</span><b style="font-size:20px">{attente}</b><small>{part_attente}</small></div>{quota}
   </div>
+  {maintenant}
   {sommaire}
   {sections}
   {pied}

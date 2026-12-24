@@ -45,8 +45,8 @@ rend que les chemins : ne relis pas les vues pour les recopier, cite-les. Sans c
 heures et coûts « pas mesuré », états tirés d'un champ `state` que tu tiens alors toi-même.
 
 **La page de suivi se publie telle quelle, elle ne se refait pas.** `genere/suivi.html` porte la forme que l'humain a
-validée : l'heure de mise à jour et le temps écoulé tout en haut, l'avancement, le Gantt du plan entier, la durée réelle
-en couleur face au prévu, le coût par mission. Publie-la en artefact sans la réécrire ni la retoucher : chaque page
+validée : l'heure de mise à jour et le temps écoulé tout en haut, l'avancement, « En ce moment » (qui fait quoi, ce qui
+peut partir, `human_queue`), le Gantt du plan entier, la durée réelle en couleur face au prévu, le coût par mission. Publie-la en artefact sans la réécrire ni la retoucher : chaque page
 refaite par un chantier a perdu un réglage obtenu au précédent. Une forme à changer se demande dans koa-skills, pas dans
 un outil du QG. Il en va de même de `genere/rex.html` : suivi, REX et compte rendu d'étude partagent un seul motif,
 sombre et doré, que l'humain a choisi — une page technique refaite à la main en sortirait.
@@ -203,7 +203,7 @@ lit, une configuration, une migration —, le plan porte un **jalon** : une peti
 qui dépend des deux, avec son contrat en une phrase, son exécutant (celui qui consomme, en général) et la commande
 ciblée du projet qui prouve la rencontre, sur la tête de la feature où les deux sont fusionnées. Elle part dès que
 les deux sont closes, comme toute vague ; un `BLOQUANT` y ouvre une correction tout de suite, pas en finalisation.
-Pas de jalon sans risque d'incompatibilité nommé (`risks`), et un jalon ne remplace ni la suite complète ni la recette
+Pas de jalon sans risque d'incompatibilité nommé (`risks`, avec `signal` et `status`), et un jalon ne remplace ni la suite complète ni la recette
 finales.
 
 **La mission COM, dès que le chantier livre** (`delivery: true`). La note de livraison du métier (§ 8) est une mission

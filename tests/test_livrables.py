@@ -12,7 +12,7 @@ RACINE = Path(__file__).resolve().parents[1]
 SCRIPT = RACINE / "plugins" / "koa" / "scripts" / "livrables.py"
 MODELE = RACINE / "plugins" / "koa" / "skills" / "mener-un-chantier" / "chantier.modele.json"
 sys.path.insert(0, str(SCRIPT.parent))
-from livrables import render, signaux, suivre, verdict  # noqa: E402
+from livrables import etat, relaie_l_humain, render, signaux, suivre, verdict  # noqa: E402
 
 SHA_A = "a" * 40
 SHA_B = "b" * 40
@@ -458,6 +458,87 @@ class AttentesDeLHumain(unittest.TestCase):
     def test_sans_journal_rien_n_est_mesure(self):
         vues = render(self.registre)
         self.assertIn("## Attentes de l'humain\n\nPas mesuré", vues["rex.md"])
+
+
+class LivrablesFiables(unittest.TestCase):
+    """Épic 286 de KoA : chaque chiffre recoupé avec le journal d'un vrai cluster, ce que la page disait de faux."""
+
+    def setUp(self):
+        self.registre = json.loads(MODELE.read_text(encoding="utf-8"))
+        self.missions = [{"id": "D3", "owner": "@devops"}]
+
+    def etat_de(self, *faits):
+        s = suivre(self.missions, [dict(dit(i + 1, *f, "2026-11-01T10:00:00"), quand=i + 1) for i, f in enumerate(faits)])["D3"]
+        return etat(self.missions[0], s, True), s["debut"]
+
+    def test_une_mission_partie_sans_fiche_est_en_cours(self):
+        self.assertEqual(self.etat_de(("DÉPART", "D3", "orch", "devops", "CONSIGNE D3 — prépare le train maintenant")), ("en cours", 1))
+        # Dite à un autre que son exécutant, elle l'informe ; avec une vraie fiche, c'est la fiche qui date.
+        self.assertEqual(self.etat_de(("DÉPART", "D3", "orch", "qa", "CONSIGNE D3 — maintenant")), ("prévue", None))
+        self.assertEqual(self.etat_de(("DÉPART", "D3", "orch", "devops", "CONSIGNE D3 — vois la fiche"),
+                                      ("MISSION", "D3", "orch", "devops", "MISSION D3 — le train")), ("en cours", 2))
+
+    def test_un_resultat_sans_depart_n_est_pas_a_venir(self):
+        self.missions[0]["reviewers"] = ["@qa"]             # sans relecteur, le RÉSULTAT accepte la mission : rien à prouver
+        self.assertNotEqual(self.etat_de(("RÉSULTAT", "D3", "devops", "orch", "RÉSULTAT D3 — fait"))[0], "prévue")
+
+    def test_le_gantt_finit_une_mission_muette_a_sa_vraie_fin(self):
+        journal = [f for f in JOURNAL if not (f["Type"] == "MISSION" and f["Mission"] == "M2")]
+        page = render(self.registre, journal)["suivi.html"]
+        self.assertRegex(page, 'data-id="M2" data-etat="fait" data-debut="[^"]*" data-fin="2026-11-01T10:50"')
+        self.assertIn("départ non dit à la table → 01/11 10:50", page)
+
+    def test_une_demande_qui_part_vers_l_humain_ne_ferme_pas_l_attente(self):
+        for texte, repondu in (("accord demandé à l'humain dans ton onglet", False), ("j'ai relancé l'humain", False),
+                               ("le point va à la file de l'humain", False), ("l'humain n'a pas répondu", False),
+                               ("l'humain a tranché : on livre", True), ("l'humain vient de poser l'accès demandé à l'humain", True),
+                               ("réglé avec l'humain, on repart", True), ("la suite", False)):
+            self.assertEqual(relaie_l_humain(texte), repondu, texte)
+
+    def test_clos_l_attente_se_rapporte_a_la_duree_du_chantier(self):
+        # Le journal continue après la fin : la même attente donnait deux parts sur deux pages.
+        self.registre["closed"] = True
+        plus_tard = dit(90, "RÉPONSE", None, "orchestrateur", "cluster-a-tech", "RÉPONSE — ménage de la nuit", "2026-11-01T23:00:00")
+        parts = [render(self.registre, j)["suivi.html"].split("<span>Attente de l’humain</span>")[1][:120]
+                 for j in (ATTENTES, ATTENTES + [plus_tard])]
+        self.assertEqual(*parts)
+
+    def test_en_ce_moment_dit_qui_fait_quoi(self):
+        page = render(self.registre, JOURNAL)["suivi.html"]
+        bloc = page[page.index('id="maintenant"'):page.index("</section>", page.index('id="maintenant"'))]
+        self.assertIn("I1", bloc)
+        self.assertIn("Vient de finir", bloc)
+        self.assertIn("désactiver le compte de recette", bloc)       # sa file se lit pendant le chantier, plus seulement à la fin
+        self.assertLess(page.index('id="maintenant"'), page.index('<section id="gantt">'))
+        self.registre["closed"] = True
+        self.assertNotIn('id="maintenant"', render(self.registre, JOURNAL)["suivi.html"])
+        self.registre["closed"] = False
+        self.assertNotIn('id="maintenant"', render(self.registre)["suivi.html"])
+
+    def test_la_barre_d_avancement_n_herite_pas_d_une_autre_classe(self):
+        page = render(self.registre, JOURNAL)["suivi.html"]
+        self.assertIn('<div class="avance"><i', page)
+        self.assertNotIn('<div class="barre"><i', page)
+
+    def test_une_colonne_de_risque_vide_se_tait_a_l_ecran_et_se_signale(self):
+        self.registre["risks"] = [{"risk": "la bascule casse le jeton"}]
+        self.assertNotIn("Ce qui le montrerait", render(self.registre, JOURNAL)["suivi.html"])
+        self.assertTrue(any("signal" in s and "1 risque" in s for s in signaux(self.registre, None)))
+
+    def test_l_equipe_se_lit_sans_identifiant_de_conversation(self):
+        self.registre["team"] = ["@tech — Opus, conversation 0a1b2c3d-1111-2222-3333-444455556666 (poste ici)"]
+        page = render(self.registre, JOURNAL)["suivi.html"]
+        self.assertIn("@tech — Opus", page)
+        self.assertNotIn("0a1b2c3d", page)
+
+    def test_les_limites_d_un_geste_se_voient(self):
+        for c in self.registre["capabilities"]:
+            c.update(state="delivered", limits="« 1 500 » est lu 1 et 500", prerequisites="Aucun.")
+        note = render(self.registre)["livraison.html"]
+        self.assertIn('<p class="etiq">À savoir</p><p>« 1 500 » est lu 1 et 500</p>', note)
+        self.assertNotIn("Prérequis", note)
+        self.assertIn("Les limites connues sont signalées", note)
+        self.assertLess(note.index("Ce qui change pour vous</h2>"), note.index("Ce qui a été vérifié</h2>"))
 
 
 class PageDeSuivi(unittest.TestCase):
@@ -1198,6 +1279,46 @@ class IndicateursDuRex(unittest.TestCase):
         # Les trois plus gros postes, chacun mesuré seul : la reprise et le dépassement se recouvrent, l'union ne le compte qu'une fois.
         self.assertIn("Perdus : reprise après refus (M1, REVUE n°6) 40 min; dérive O2 25 min; dépassement du Prévu (M1) 22 min.", r["detail"])
         self.assertNotIn("arrêt", r["detail"])                               # 20 min : le quatrième
+
+    def test_une_fiche_mise_en_file_se_mesure_a_son_prevu_cumule(self):
+        # Issue #48 de KoA : deux fiches à la même minute, 35 min chacune au registre ; la seconde attend son tour.
+        self.registre["missions"] = [{"id": "M1", "estimate_min": 35}, {"id": "M2", "estimate_min": 35}]
+        self.registre["observations"] = []
+        faits = [dict(fait(1, "MISSION", "M1", "orch", "MISSION M1 — a", "2026-11-01T10:00:00"), PrevuMin=35),
+                 dict(fait(2, "MISSION", "M2", "orch", "MISSION M2 — b", "2026-11-01T10:00:00"), PrevuMin=70),
+                 fait(3, "REVUE", "M1", "qa", f"REVUE M1 — ACCEPTÉ, sur {SHA_A}", "2026-11-01T10:35:00"),
+                 fait(4, "REVUE", "M2", "qa", f"REVUE M2 — ACCEPTÉ, sur {SHA_A}", "2026-11-01T11:10:00")]
+        self.assertNotIn("dépassement", self.indicateurs(self.registre, faits, None, [])["rapidite"]["detail"])
+        self.assertIn('<b class="duree ok">1 h 10</b>', render(self.registre, faits)["suivi.html"])
+        # Sans « Prévu » dans la fiche, le registre fait foi : 70 − 1,5 × 35.
+        nus = [{k: v for k, v in f.items() if k != "PrevuMin"} for f in faits]
+        self.assertIn("dépassement du Prévu (M2) 17 min", self.indicateurs(self.registre, nus, None, [])["rapidite"]["detail"])
+
+    def test_une_fiche_renvoyee_repart_de_son_envoi(self):
+        from livrables import duree_attendue, lire_evenements
+        faits = lire_evenements([dict(fait(1, "MISSION", "M1", "orch", "MISSION M1 — a", "2026-11-01T10:00:00"), PrevuMin=30),
+                                 dict(fait(2, "MISSION", "M1", "orch", "MISSION M1 — a", "2026-11-01T11:00:00"), PrevuMin=15)])
+        mission = {"id": "M1", "estimate_min": 40}
+        self.assertEqual(duree_attendue(mission, suivre([mission], faits)["M1"]), 75)
+
+    def test_une_reponse_relayee_ferme_l_attente_et_une_attente_ouverte_se_signale(self):
+        # Issue #49 de KoA : KoA transmet le relais, quel que soit l'en-tête de son message.
+        from livrables import attentes_humain, lire_evenements
+        question = dict(fait(1, "QUESTION", None, "orch", "QUESTION — PLAN à valider", "2026-11-01T10:00:00"), Destinataire="humain")
+
+        def relais(texte):
+            return fait(2, "RELAIS", None, "orch", texte, "2026-11-01T11:30:00")
+
+        def fin(*faits):
+            return attentes_humain(lire_evenements(list(faits)))[0]["fin"]
+
+        self.assertEqual(f"{fin(question, relais('validé par l’humain, départ vert')):%H:%M}", "11:30")
+        self.assertEqual(f"{fin(question, relais('l’humain a tranché (reçue à 10:02) : lancé')):%H:%M}", "10:02")
+        self.assertEqual(f"{fin(question, relais('l’humain a tranché (reçue à 99:02) : lancé')):%H:%M}", "11:30")
+        # Plus tôt que la question : la fermeture ne remonte pas avant l'ouverture.
+        self.assertEqual(f"{fin(question, relais('l’humain a tranché (reçue à 09:00) : lancé')):%H:%M}", "10:00")
+        self.assertTrue(any("n°1 de @orch" in s for s in signaux(self.registre, lire_evenements([question]))))
+        self.assertFalse(any("encore ouverte" in s for s in signaux(self.registre, lire_evenements([question, relais("l’humain a validé")]))))
 
     def test_rapidite_sans_les_arrets_le_dit(self):
         r = self.indicateurs(self.registre, COMPLET)["rapidite"]
