@@ -275,6 +275,21 @@ class LectureDesRevues(unittest.TestCase):
         self.assertIsNotNone(self.etat(("F1", "r1", "REVUE F1 — REFUSÉ"), ("F1", "r1", ok), ("F1", "r2", ok),
                                        ("F1", "r3", ok))["F1"]["acceptee"])
 
+    def test_une_note_apres_le_verdict_ne_le_remplace_pas(self):
+        """Issue #51 de KoA : une note du même relecteur, titrée REVUE et coupée sur « refusé », remettait en reprise."""
+        ok = ("C7", "tech", f"REVUE C7 — ACCEPTÉ, sur {SHA_A}")
+        note = ("C7", "tech", "REVUE C7 contrôlée : le point refusé hier est repris")
+        s = self.etat(ok, note)
+        self.assertIsNotNone(s["C7"]["acceptee"])
+        self.assertEqual(len(s["C7"]["illisibles"]), 1)
+        # Un vrai verdict, en tête, l'emporte toujours ; et un autre relecteur n'écrit pas de note sur le sien.
+        self.assertIsNone(self.etat(ok, ("C7", "tech", "REVUE C7 — REFUSÉ : la régression est revenue"))["C7"]["acceptee"])
+        self.assertIsNone(self.etat(ok, ("C7", "qa", "REVUE C7 relue, REFUSÉ : la recette casse"))["C7"]["acceptee"])
+        # Un RÉSULTAT rendu entre-temps rouvre la question : là, un verdict mal placé compte.
+        faits = [("REVUE", "tech", ok[2]), ("RÉSULTAT", "exec", f"RÉSULTAT C7 — delta, {SHA_B}"), ("REVUE", "tech", "REVUE C7 relue, REFUSÉ")]
+        s = suivre(self.MISSIONS, [dict(fait(i + 1, t, "C7", par, x, "2026-12-24T10:00:00"), quand=i) for i, (t, par, x) in enumerate(faits)])
+        self.assertIsNone(s["C7"]["acceptee"])
+
 
 class DeltaRelu(unittest.TestCase):
     """Issue #32 de KoA : une mission acceptée repassait « en reprise » quand un second relecteur acceptait le delta, sur
@@ -397,6 +412,21 @@ class AttentesDeLHumain(unittest.TestCase):
         rex = render(self.registre, journal)["rex.md"]
         self.assertIn("| orchestrateur | M2 | décision | 01/11 11:20 | 01/11 11:20 | 0 h 00 | n°20 |", rex)
         self.assertIn("| Attente de l'humain après le lancement (cible : 0) | 0 min |", rex)
+
+    def test_une_question_a_l_operateur_est_une_attente_a_part(self):
+        # Issue #52 de KoA : la question posée par `operateur_alerter` court jusqu'à sa réponse. La permission du même agent, levée
+        # entre-temps, ne la ferme pas.
+        question = dit(40, "BLOCAGE", None, "koa", "humain",
+                       "BLOCAGE — @cluster-a-qa attend une réponse depuis 60 s : quelle base ?", "2026-11-01T12:01:00")
+        permission = dit(41, "BLOCAGE", None, "koa", "humain",
+                         "BLOCAGE — @cluster-a-qa attend une permission depuis 60 s : npm test", "2026-11-01T12:03:00")
+        levee = dit(42, "ATTENTE LEVÉE", None, "koa", "humain",
+                    "ATTENTE LEVÉE — @cluster-a-qa n'attend plus l'humain : 3 min d'attente sur une permission.", "2026-11-01T12:05:00")
+        reponse = dit(43, "ATTENTE LEVÉE", None, "koa", "humain",
+                      "ATTENTE LEVÉE — @cluster-a-qa n'attend plus l'humain : 20 min d'attente sur une question.", "2026-11-01T12:20:00")
+        rex = render(self.registre, JOURNAL + [question, permission, levee, reponse], COUTS)["rex.md"]
+        self.assertIn("| cluster-a-qa | — | décision | 01/11 12:00 | 01/11 12:20 | 0 h 20 | n°40 |", rex)
+        self.assertIn("| cluster-a-qa | — | permission | 01/11 12:02 | 01/11 12:05 | 0 h 03 | n°41 |", rex)
 
     def test_les_attentes_se_voient_en_rouge_au_gantt(self):
         self.assertIn("    section Attente de l'humain", self.vues["plan.md"])

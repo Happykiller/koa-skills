@@ -168,7 +168,8 @@ accordée dans un onglet et que la seed ne porte toujours pas reviendra.
 poste**, et un chantier repris sur un autre poste part sans les accords du premier. Quand le projet versionne ses blocs
 (un fichier par rôle au QG), vérifie toute l'équipe au tour de table, sans ouvrir d'agent : `automode_lire`, un
 `distro=/chemin/de/la/source.json` par distro. Une distro en écart se remet d'un seul geste, `automode_poser` : l'humain
-confirme une fois pour toutes, KoA ajoute ce qui manque et ne retire rien. Une distro « pas lue » n'est pas à jour. Ce
+confirme une fois pour toutes, KoA ajoute ce qui manque et ne retire rien ; `aligner` retire aussi ce que la source ne porte
+plus, chaque retrait montré à l'humain. Une distro « pas lue » n'est pas à jour. Ce
 que le poste porte **en plus** de la source se classe : réécrit dans la source, ou ponctuel avec sa raison. Aucune
 ligne de la liste de départ ne demande à l'humain de taper un script dans chaque onglet.
 

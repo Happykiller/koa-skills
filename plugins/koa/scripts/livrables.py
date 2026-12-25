@@ -103,6 +103,11 @@ def verdict(texte):
     return trouves[0] if len(trouves) == 1 else ILLISIBLE
 
 
+def est_en_tete(texte):
+    """Le verdict est-il là où le contrat l'écrit ? Un mot trouvé plus loin dans la ligne est un verdict supposé."""
+    return bool(VERDICT_EN_TETE.match(sans_accents(texte)))
+
+
 def verdicts_du_fait(f, ids):
     """Les (mission, verdict) qu'une REVUE porte. Une finalisation sur plusieurs têtes en porte un par mission, séparés
     par « ; » (« REVUE D … ACCEPTÉ ; C7 … ACCEPTÉ ; C5 … ACCEPTÉ_AVEC_RÉSERVES », issue #20 de KoA) : chaque mission du
@@ -769,11 +774,21 @@ def suivre(missions, faits):
     for f in faits:
         if f.get("Type") == "REVUE":
             sha = SHA.search(f.get("Texte") or "")
-            for mission, lu in verdicts_du_fait(f, suivi):
+            verdicts = verdicts_du_fait(f, suivi)
+            # Un verdict par mission nommée est écrit pour elles : il vaut un verdict en tête.
+            sur = len(verdicts) > 1 or est_en_tete(f.get("Texte") or "")
+            for mission, lu in verdicts:
                 if (s := suivi.get(mission)) is None:
                     continue
-                revue = {"n": f.get("MessageId"), "par": f.get("Auteur"), "verdict": lu,
+                revue = {"n": f.get("MessageId"), "par": f.get("Auteur"), "verdict": lu, "sur": sur,
                          "sha": sha.group(0) if sha else None, "quand": f["quand"]}
+                # Une note titrée REVUE, écrite après le verdict du même relecteur (« REVUE M4 : le point refusé est clos »),
+                # ne le remplace pas : un mot dans la phrase n'est pas un verdict (issue #51 de KoA). Un RÉSULTAT rendu
+                # entre-temps rouvre la question, et là un verdict mal placé vaut mieux que rien.
+                precedente = next((r for r in reversed(s["revues"]) if r["par"] == revue["par"]), None)
+                rendu = (s["dernier_resultat"] or {}).get("n") or 0
+                if lu != ILLISIBLE and not sur and precedente and precedente["sur"] and (precedente["n"] or 0) > rendu:
+                    lu = ILLISIBLE
                 # Une REVUE sans verdict (une note de contrôle titrée REVUE) ne devient pas la dernière : elle a fait
                 # repasser 19 missions acceptées « en reprise » (issue #19 de KoA). Elle est gardée, pour être dite.
                 (s["illisibles"] if lu == ILLISIBLE else s["revues"]).append(revue)
@@ -848,7 +863,11 @@ def acceptation(revues, attendus, dernier_resultat=None):
 # « du premier départ à la dernière acceptation » (épic 221 de KoA). Une attente qu'on ne mesure pas ne se réduit pas.
 KOA = "koa"
 HUMAIN = "humain"
-PERMISSION = re.compile(r"@([\w.-]+) attend une permission depuis (\d+) s")
+PERMISSION = re.compile(r"@([\w.-]+) attend une (permission|réponse) depuis (\d+) s")
+# Une question posée à l'opérateur par `operateur_alerter` (issue #52 de KoA) : c'est une décision qu'on attend, pas un accord. Elle a
+# sa propre clé : la reprise de l'agent ferme une permission, pas une question.
+ALERTE = "alerte"
+LEVEE_D_UNE_QUESTION = "attente sur une question"
 LEVEE = "ATTENTE LEVÉE"
 LEVEE_QUI = re.compile(r"@([\w.-]+)")
 # Une QUESTION écrite après le dialogue avec l'humain porte déjà sa réponse : elle ne fait attendre personne (issue #22
@@ -904,19 +923,21 @@ def attentes_humain(faits):
     for f in faits:
         auteur, texte, type_ = f.get("Auteur"), f.get("Texte") or "", f.get("Type")
         if auteur == KOA:
-            if (p := PERMISSION.search(texte)) and (p.group(1), "permission") not in ouvertes:
+            p = PERMISSION.search(texte)
+            cle = (p.group(1), ALERTE if p.group(2) == "réponse" else "permission") if p else None
+            if p and cle not in ouvertes:
                 # À la seconde : retrancher 61 s d'une minute tronquée avancerait le début d'une minute.
                 try:
                     envoi = datetime.datetime.strptime(str(f["Quand"])[:19], "%Y-%m-%dT%H:%M:%S")
                 except ValueError:
                     envoi = f["quand"]
-                debut = (envoi - datetime.timedelta(seconds=int(p.group(2)))).replace(second=0)
-                a = {"qui": p.group(1), "cause": "permission", "mission": f.get("Mission"), "debut": debut, "fin": None,
+                debut = (envoi - datetime.timedelta(seconds=int(p.group(3)))).replace(second=0)
+                a = {"qui": p.group(1), "cause": "décision" if cle[1] == ALERTE else "permission", "mission": f.get("Mission"), "debut": debut, "fin": None,
                      "n": f.get("MessageId")}
-                ouvertes[(a["qui"], "permission")] = a
+                ouvertes[cle] = a
                 attentes.append(a)
             elif type_ == LEVEE and (q := LEVEE_QUI.search(texte)):
-                fermer(q.group(1), f["quand"], ["permission"])
+                fermer(q.group(1), f["quand"], [ALERTE if LEVEE_D_UNE_QUESTION in texte else "permission"])
             continue
         if auteur == HUMAIN:
             if f.get("Destinataire"):
