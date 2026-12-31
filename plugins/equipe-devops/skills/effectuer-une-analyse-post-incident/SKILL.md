@@ -1,6 +1,6 @@
 ---
 name: effectuer-une-analyse-post-incident
-description: "DevOps — quand : un incident vient d'être clos. Chronologie, causes, actions pour qu'il ne se reproduise pas."
+description: "Quand : un incident vient d'être clos. Chronologie, causes, actions pour qu'il ne se reproduise pas."
 ---
 
 # WF-20 — Effectuer une analyse post-incident

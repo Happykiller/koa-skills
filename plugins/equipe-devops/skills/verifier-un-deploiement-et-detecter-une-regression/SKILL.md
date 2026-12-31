@@ -1,6 +1,6 @@
 ---
 name: verifier-un-deploiement-et-detecter-une-regression
-description: "DevOps — quand : juste après un déploiement, prouver que la production fait ce qu'elle doit et rien de plus. Pas pour : déployer (preparer-et-realiser-un-deploiement)."
+description: "Quand : juste après un déploiement, prouver que la production fait ce qu'elle doit et rien de plus. Pas pour : déployer (preparer-et-realiser-un-deploiement)."
 ---
 
 # WF-05 — Vérifier un déploiement et détecter une régression

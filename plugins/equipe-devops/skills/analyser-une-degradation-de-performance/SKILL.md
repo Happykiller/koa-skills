@@ -1,6 +1,6 @@
 ---
 name: analyser-une-degradation-de-performance
-description: "DevOps — quand : une latence ou un débit dégradés, le service répondant encore. Pas pour : un service arrêté (diagnostiquer-une-defaillance-de-service), un consommateur qui ne joint plus rien (investiguer-un-probleme-reseau…)."
+description: "Quand : une latence ou un débit dégradés, le service répondant encore. Pas pour : un service arrêté (diagnostiquer-une-defaillance-de-service), un consommateur qui ne joint plus rien (investiguer-un-probleme-reseau…)."
 ---
 
 # WF-08 — Analyser une dégradation de performance

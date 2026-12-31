@@ -1,6 +1,6 @@
 ---
 name: preparer-et-realiser-un-deploiement
-description: "DevOps — quand : l'approbateur de livraison (H-Liv) demande explicitement de déployer ce lot. Jamais de ta propre initiative. Pas pour : vérifier après coup (verifier-un-deploiement…)."
+description: "Quand : l'approbateur de livraison (H-Liv) demande explicitement de déployer ce lot. Jamais de ta propre initiative. Pas pour : vérifier après coup (verifier-un-deploiement…)."
 ---
 
 # WF-04 — Préparer et réaliser un déploiement

@@ -1,6 +1,6 @@
 ---
 name: investiguer-un-probleme-reseau-ou-de-connectivite
-description: "DevOps — quand : un consommateur ne joint plus un service (délai, refus, non-réponse) ; trouver le point de rupture. Pas pour : un service joignable mais lent (analyser-une-degradation-de-performance)."
+description: "Quand : un consommateur ne joint plus un service (délai, refus, non-réponse) ; trouver le point de rupture. Pas pour : un service joignable mais lent (analyser-une-degradation-de-performance)."
 ---
 
 # WF-09 — Investiguer un problème réseau ou de connectivité

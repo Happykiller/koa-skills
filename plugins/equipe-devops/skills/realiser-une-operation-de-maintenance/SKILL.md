@@ -1,6 +1,6 @@
 ---
 name: realiser-une-operation-de-maintenance
-description: "DevOps — quand : une intervention planifiée — mise à niveau, purge, migration, redémarrage — à mener sans perte ni surprise."
+description: "Quand : une intervention planifiée — mise à niveau, purge, migration, redémarrage — à mener sans perte ni surprise."
 ---
 
 # WF-14 — Réaliser une opération de maintenance

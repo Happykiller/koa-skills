@@ -1,6 +1,6 @@
 ---
 name: evaluer-la-resilience-d-une-architecture
-description: "DevOps — quand : une nouvelle architecture, un incident de dépendance, ou une revue de fiabilité demande ce qui casse et ce qui ne se voit pas."
+description: "Quand : une nouvelle architecture, un incident de dépendance, ou une revue de fiabilité demande ce qui casse et ce qui ne se voit pas."
 ---
 
 # WF-16 — Évaluer la résilience d'une architecture

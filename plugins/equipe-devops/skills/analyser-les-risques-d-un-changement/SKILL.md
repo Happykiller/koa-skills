@@ -1,6 +1,6 @@
 ---
 name: analyser-les-risques-d-un-changement
-description: "DevOps — quand : avant de livrer, juger l'ordre, la simultanéité, la réversibilité et le rayon d'impact d'un changement. Pas pour : l'impact sur le code et les contrats (rôle Tech)."
+description: "Quand : avant de livrer, juger l'ordre, la simultanéité, la réversibilité et le rayon d'impact d'un changement. Pas pour : l'impact sur le code et les contrats (rôle Tech)."
 ---
 
 # WF-18 — Analyser les risques d'un changement

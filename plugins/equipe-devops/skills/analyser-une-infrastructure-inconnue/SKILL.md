@@ -1,6 +1,6 @@
 ---
 name: analyser-une-infrastructure-inconnue
-description: "DevOps — quand : première intervention sur un environnement, ou documentation jugée non fiable. Cartographier avant de toucher."
+description: "Quand : première intervention sur un environnement, ou documentation jugée non fiable. Cartographier avant de toucher."
 ---
 
 # WF-01 — Analyser une infrastructure inconnue
