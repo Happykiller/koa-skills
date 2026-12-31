@@ -1,6 +1,6 @@
 ---
 name: concevoir-ou-ameliorer-un-pipeline-ci-cd
-description: "DevOps — quand : créer ou modifier une CI/CD, ou une CI qui laisse passer ce qu'elle devrait bloquer, ou dont les échecs sont illisibles."
+description: "Quand : créer ou modifier une CI/CD, ou une CI qui laisse passer ce qu'elle devrait bloquer, ou dont les échecs sont illisibles."
 ---
 
 # WF-03 — Concevoir ou améliorer un pipeline CI/CD

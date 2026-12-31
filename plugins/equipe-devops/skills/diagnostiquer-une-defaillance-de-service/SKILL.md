@@ -1,6 +1,6 @@
 ---
 name: diagnostiquer-une-defaillance-de-service
-description: "DevOps — quand : un service précis arrêté, en boucle de redémarrage, en échec de santé ou « sain » mais inutile, hors urgence. Pas pour : une production touchée maintenant (diagnostiquer-un-incident-de-production)."
+description: "Quand : un service précis arrêté, en boucle de redémarrage, en échec de santé ou « sain » mais inutile, hors urgence. Pas pour : une production touchée maintenant (diagnostiquer-un-incident-de-production)."
 ---
 
 # WF-10 — Diagnostiquer une défaillance de service

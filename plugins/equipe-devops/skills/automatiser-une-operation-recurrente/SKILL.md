@@ -1,6 +1,6 @@
 ---
 name: automatiser-une-operation-recurrente
-description: "DevOps — quand : la troisième exécution manuelle d'une même opération, ou un incident né d'une recopie manuelle."
+description: "Quand : la troisième exécution manuelle d'une même opération, ou un incident né d'une recopie manuelle."
 ---
 
 # WF-15 — Automatiser une opération récurrente

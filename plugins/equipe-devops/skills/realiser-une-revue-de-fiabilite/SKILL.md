@@ -1,6 +1,6 @@
 ---
 name: realiser-une-revue-de-fiabilite
-description: "DevOps — quand : une échéance périodique, un incident récidivant ou une dérive documentaire : vérifier que les garde-fous protègent encore."
+description: "Quand : une échéance périodique, un incident récidivant ou une dérive documentaire : vérifier que les garde-fous protègent encore."
 ---
 
 # WF-19 — Réaliser une revue de fiabilité

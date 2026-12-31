@@ -1,6 +1,6 @@
 ---
 name: traiter-une-anomalie-de-configuration
-description: "DevOps — quand : une configuration ne fait pas ce qu'elle annonce : protection inopérante, repli silencieux, écart entre environnements."
+description: "Quand : une configuration ne fait pas ce qu'elle annonce : protection inopérante, repli silencieux, écart entre environnements."
 ---
 
 # WF-11 — Traiter une anomalie de configuration

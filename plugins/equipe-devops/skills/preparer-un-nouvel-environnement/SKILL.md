@@ -1,6 +1,6 @@
 ---
 name: preparer-un-nouvel-environnement
-description: "DevOps — quand : créer un environnement (dev, recette, production) reproductible, isolé, observable et documenté avant sa mise en service."
+description: "Quand : créer un environnement (dev, recette, production) reproductible, isolé, observable et documenté avant sa mise en service."
 ---
 
 # WF-02 — Préparer un nouvel environnement

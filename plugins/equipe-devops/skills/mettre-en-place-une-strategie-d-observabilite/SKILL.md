@@ -1,6 +1,6 @@
 ---
 name: mettre-en-place-une-strategie-d-observabilite
-description: "DevOps — quand : un nouvel environnement, un incident que rien n'a détecté, ou une revue de fiabilité qui trouve un angle mort."
+description: "Quand : un nouvel environnement, un incident que rien n'a détecté, ou une revue de fiabilité qui trouve un angle mort."
 ---
 
 # WF-12 — Mettre en place une stratégie d'observabilité

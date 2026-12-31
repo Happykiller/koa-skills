@@ -1,6 +1,6 @@
 ---
 name: concevoir-une-strategie-de-sauvegarde-et-de-restauration
-description: "DevOps — quand : un nouveau composant à état, une sauvegarde jamais restaurée, un statut de sauvegarde douteux."
+description: "Quand : un nouveau composant à état, une sauvegarde jamais restaurée, un statut de sauvegarde douteux."
 ---
 
 # WF-13 — Concevoir une stratégie de sauvegarde et de restauration
