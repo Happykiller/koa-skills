@@ -59,7 +59,7 @@ CLAUDE.md : présent, sans renvoi au QG → à brancher.`
    (aucun lien mort, aucune page orpheline) ? Des pages dépassent-elles le seuil ?
 2. `CLAUDE.md` renvoie-t-il à la KB — et, en cluster, au QG ?
 3. `.claude/skills/capitalize/` et `.claude/skills/cloture/` existent-ils ? En autonome, compare-les aux
-   modèles ; en cluster, ils sont **remplacés** par `koa:capitaliser` et `koa:clore` (étape 2).
+   modèles, et leur `commune/` au socle du plugin ; en cluster, ils sont **remplacés** par `koa:capitaliser` et `koa:clore` (étape 2).
 4. Que contient `.claude/` (skills, agents, hooks, `.mcp.json`, réglages) ?
 5. En autonome, le **périmètre** de la clôture : les dépôts (`find . -name .git -maxdepth 3 -prune`, et
    les dépôts frères que le projet suppose), les stacks compose, les skills de synchronisation de données
@@ -98,9 +98,22 @@ docs/KB/
 - **`MOTEUR.md`** constate, n'invente pas : aucun skill, agent ou hook créé à cette étape. La colonne
   « quand l'utiliser » est son vrai contenu.
 - **`CLAUDE.md`** : fusionne la section de `CLAUDE-KB.autonome.md`, sans toucher au reste.
-- **`/capitalize`** : `.claude/skills/capitalize/SKILL.md` depuis `capitalize.md`, **tel quel**.
-- **`/cloture`** : `.claude/skills/cloture/SKILL.md` depuis `cloture.md`, en n'adaptant **que** la section
-  « Périmètre de ce projet » (étape 1, point 5) ; le reste est du contenu de référence.
+- **`/capitalize`** et **`/cloture`** : une page courte, propre au projet, et le **socle** qu'elle fait lire, le même que
+  celui des clusters. La page vient de `capitalize.md` et `cloture.md` ; remplis les sections « Périmètre » (étape 1,
+  point 5) et « Ce que ce projet ajoute ou interdit ». Le socle se copie, toujours en entier :
+
+```bash
+S=.claude/skills
+mkdir -p $S/capitalize/commune $S/cloture/commune
+cp "${CLAUDE_PLUGIN_ROOT}/commun/capitaliser.md" $S/capitalize/commune/
+cp "${CLAUDE_PLUGIN_ROOT}/commun/clore.md" "${CLAUDE_PLUGIN_ROOT}/scripts/cloture.sh" $S/cloture/commune/
+```
+
+- **Au passage suivant**, `commune/` se recopie : c'est ainsi qu'un projet seul reçoit ce que les clusters ont appris.
+  Un `diff` d'abord : une copie retouchée sur place se signale, et sa retouche se propose à `koa-skills` avant d'être remplacée.
+- **Un `/cloture` ou un `/capitalize` d'un seul tenant**, sans `commune/`, date d'avant le socle. Propose la nouvelle forme :
+  relève ce que le projet y avait ajouté (périmètre, interdits, arrêts, destinations), montre-le, et garde-le **mot pour mot**
+  dans la page courte. Rien ne se perd en silence.
 
 ### Cluster — le QG porte ce qui est d'équipe
 
@@ -169,7 +182,8 @@ find docs/KB -name '*.md' 2>/dev/null | while read -r f; do d=$(dirname "$f"); \
 find docs/KB -name '*.md' -size +15k 2>/dev/null
 ```
 
-- **Autonome** : les deux skills sont là (`head -4 .claude/skills/{capitalize,cloture}/SKILL.md`), et le
+- **Autonome** : les deux skills sont là (`ls .claude/skills/{capitalize,cloture}/commune`), leur socle est
+  identique à celui du plugin (`cmp`), `sh .claude/skills/cloture/commune/cloture.sh recenser .` répond, et le
   périmètre de `/cloture` correspond au disque — relis-le à l'œil, c'est le seul défaut qui ne se voit
   jamais à l'exécution.
 - **Cluster** : une seule copie des règles, au QG (`find ~ -maxdepth 4 -path '*docs/KB/REGLES' -type d`
