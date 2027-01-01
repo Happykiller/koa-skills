@@ -1,6 +1,6 @@
 ---
 name: capitalize
-description: Amélioration continue de fin de session. Analyse ce qui vient de se passer, identifie ce qui doit rejoindre la base de connaissance docs/KB/ (faire mieux) et ce qui est candidat à devenir un skill, un sous-agent ou un hook (faire plus efficacement). Écrit sans faire valider, puis rend compte. Déclencher avec /capitalize.
+description: Amélioration continue de fin de session. Analyse ce qui vient de se passer, identifie ce qui doit rejoindre la base de connaissance docs/KB/ (faire mieux) et ce qui est candidat à devenir un skill, un sous-agent ou un hook (faire plus efficacement). Écrit sans faire valider, puis rend compte. Projet seul uniquement, jamais dans un cluster KoA (là, /koa:capitaliser). Déclencher avec /capitalize.
 ---
 
 # /capitalize — capitaliser sur la session
@@ -12,6 +12,18 @@ Deux sorties possibles, et deux seulement :
 
 - **Faire mieux** → une connaissance rejoint `docs/KB/`.
 - **Faire plus efficacement** → un geste répété devient un outil dans `.claude/`.
+
+## Avant tout — projet seul, ou cluster ?
+
+```bash
+printenv KOA_QG
+```
+
+**Une valeur s'affiche : tu es dans un cluster KoA, et ce rituel n'est pas le bon.** Dis-le en une ligne,
+lance `/koa:capitaliser` à la place et n'exécute rien de ce qui suit : elle seule sait ranger
+un acquis entre le dépôt et le QG.
+Si `koa:capitaliser` n'est pas disponible, arrête-toi et dis-le ; ne te rabats pas sur `/capitalize`.
+Rien ne s'affiche : c'est un projet seul, continue.
 
 ## Commandes disponibles
 

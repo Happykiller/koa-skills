@@ -1,6 +1,6 @@
 ---
 name: cloture
-description: Rituel de fin de session de travail. Capitalise les acquis dans docs/KB/, committe et pousse chaque dépôt du projet, exécute les skills de synchronisation de données du projet s'il y en a, arrête les conteneurs du projet, puis vérifie que tout est clean. Fonctionne en autonomie et ne s'arrête que sur anomalie. Déclencher avec /cloture.
+description: Rituel de fin de session de travail. Capitalise les acquis dans docs/KB/, committe et pousse chaque dépôt du projet, exécute les skills de synchronisation de données du projet s'il y en a, arrête les conteneurs du projet, puis vérifie que tout est clean. Fonctionne en autonomie et ne s'arrête que sur anomalie. Projet seul uniquement, jamais dans un cluster KoA (là, /koa:clore). Déclencher avec /cloture.
 ---
 
 # /cloture — clore la session de travail
@@ -8,6 +8,18 @@ description: Rituel de fin de session de travail. Capitalise les acquis dans doc
 Une session close, c'est trois choses vraies en même temps : **rien d'appris qui soit perdu,
 rien d'écrit qui reste non poussé, rien qui tourne encore dans le vide.** Tant que l'une des
 trois est fausse, la session n'est pas close — et tu le dis au lieu de conclure.
+
+## Avant tout — projet seul, ou cluster ?
+
+```bash
+printenv KOA_QG
+```
+
+**Une valeur s'affiche : tu es dans un cluster KoA, et ce rituel n'est pas le bon.** Dis-le en une ligne,
+lance `/koa:clore` à la place et n'exécute rien de ce qui suit : elle seule poste la `CLÔTURE`
+sans laquelle KoA ne laisse pas fermer l'agent, et elle seule sait qui pousse au QG.
+Si `koa:clore` n'est pas disponible, arrête-toi et dis-le ; ne te rabats pas sur `/cloture`.
+Rien ne s'affiche : c'est un projet seul, continue.
 
 ## Périmètre de ce projet
 
