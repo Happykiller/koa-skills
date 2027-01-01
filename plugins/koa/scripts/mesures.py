@@ -3,6 +3,7 @@
 
     mesures.py http <url> --nom accueil [-n 20] [--vers mesures.json] [--entete-env Authorization=MON_JETON]
     mesures.py journaux <fichier|-> [--vers mesures.json] [--tete 15]
+    mesures.py docs [dossier] [--vers mesures.json] [--tete 15]
     mesures.py comparer <avant.json> <apres.json>
 
 Un état vaut « bon », « moyen », « mauvais » ou « pas mesuré » : une mesure qui n'a pas pu se faire n'est jamais bonne.
@@ -16,11 +17,13 @@ import json
 import os
 import re
 import ssl
+import subprocess
 import sys
 import time
 import urllib.error
 import urllib.request
-from urllib.parse import urlsplit
+from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 # Au-delà, ce n'est plus une mesure mais une charge, et une charge demande un accord (grille performance).
 PLAFOND_REQUETES = 50
@@ -207,6 +210,176 @@ def journaux(lignes, tete):
     return m, erreurs.most_common(tete) + [(f"[alerte] {s}", c) for s, c in alertes.most_common(max(3, tete // 3))]
 
 
+# --- docs -----------------------------------------------------------------------------------------------------------
+
+LIGNES_PAGE, OCTETS_PAGE = 200, 15 * 1024  # le seuil de koa:poser-la-memoire : au-delà, une page devient un dossier
+LIGNES_CLAUDE = 200  # ce que Claude Code conseille pour un CLAUDE.md, chargé en entier à chaque session
+PARAGRAPHE = 160  # en deçà, deux phrases se ressemblent sans que personne ait recopié
+CLOTURE = re.compile(r"^ {0,3}(```|~~~).*?^ {0,3}\1[ \t]*$", re.M | re.S)
+LIEN = re.compile(r"!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)|(?:src|href)=\"([^\"]+)\"")
+IMPORT = re.compile(r"(?<![\w`@/.])@((?:~|\.{1,2})?[\w./-]+\.md)\b")
+CONTROLE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")  # « \a » d'un chemin Windows avalé par un script : invisible à la relecture
+JOUR = re.compile(r"\b(20\d\d)-(\d\d)-(\d\d)\b")
+
+
+def git(racine, *args):
+    try:
+        r = subprocess.run(["git", "-C", str(racine), "-c", "core.quotepath=off", *args], capture_output=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return r.stdout.decode("utf-8", "replace") if r.returncode == 0 else None
+
+
+def pages_suivies(racine):
+    """Ce que git suit : une dépendance installée n'est pas de la documentation du projet."""
+    suivis = git(racine, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "*.md")
+    if suivis is None:
+        return None
+    return sorted({(racine / f).resolve() for f in suivis.split("\0") if f and (racine / f).is_file()})
+
+
+def liens(page, texte, racine):
+    """Les cibles locales d'une page. Un lien de site (http, ancre, adresse) n'en est pas une."""
+    for m in LIEN.finditer(re.sub(r"`[^`\n]*`", "", CLOTURE.sub("", texte))):
+        brut = m.group(1) or m.group(2)
+        cible = unquote(brut.split("#")[0].split("?")[0])
+        if not cible or re.match(r"[a-zA-Z][\w+.-]*:|//", brut) or re.search(r"[<>{}$*]", cible):
+            continue
+        yield brut, ((racine / cible.lstrip("/")) if cible.startswith("/") else (page.parent / cible)).resolve()
+
+
+def charge_d_office(depart):
+    """CLAUDE.md et ce qu'il importe : lu à chaque session, que la tâche en ait besoin ou non."""
+    vus, attente = {}, [depart]
+    while attente:
+        page = attente.pop()
+        if page in vus or not page.is_file():
+            continue
+        vus[page] = texte = page.read_text(encoding="utf-8", errors="replace")
+        for m in IMPORT.finditer(CLOTURE.sub("", texte)):
+            attente.append((Path(m.group(1)).expanduser() if m.group(1).startswith("~") else page.parent / m.group(1)).resolve())
+    return vus
+
+
+def jours(texte):
+    trouves = []
+    for a, mois, j in JOUR.findall(texte):
+        try:
+            trouves.append(datetime.date(int(a), int(mois), int(j)))
+        except ValueError:  # « 2026-02-31 » : une coquille, pas une date
+            continue
+    return trouves
+
+
+def plus_long_trou(ecrits, commits):
+    """La plus longue absence entre deux lignes d'historique, si git a travaillé pendant ce temps. Avant la première ligne, rien n'était tenu."""
+    if not ecrits or not commits:
+        return None
+    bornes = sorted(set(ecrits))
+    pire = (0, None, None)
+    for a, b in zip(bornes, bornes[1:] + [max(max(commits), bornes[-1])]):
+        dedans = [c for c in commits if a < c < b or (c == b and b not in ecrits)]
+        if dedans and (b - a).days > pire[0]:
+            pire = ((b - a).days, a, b)
+    return pire
+
+
+def dates_d_index(kb, textes, racine, nom):
+    faux = []
+    for index in (p for p in kb if p.name == "README.md"):
+        for ligne in textes[index].splitlines():
+            dites = jours(ligne)
+            if not ligne.startswith("|") or not dites:
+                continue
+            for _, cible in list(liens(index, ligne, racine))[:1]:
+                vraie = re.search(r"^maj:\s*(\S+)", textes.get(cible, ""), re.M)
+                if vraie and (reelle := jours(vraie.group(1))) and reelle[0] not in dites:
+                    faux.append(f"{nom(index)} dit {dites[-1]} pour {cible.name}, la page dit {reelle[0]}")
+    return faux
+
+
+def docs(dossier, tete=15, ailleurs=()):
+    racine = Path(dossier).resolve()
+    suivies = pages_suivies(racine)
+    if suivies is None:
+        return [mesure("docs / pages", None, note="pas un dépôt git, ou git absent : rien n'a été lu")], []
+    textes = {p: p.read_text(encoding="utf-8", errors="replace") for p in suivies}
+    nom = lambda p: p.relative_to(racine).as_posix() if p.is_relative_to(racine) else str(p)  # noqa: E731
+    details = []
+
+    def compte(titre, trouves, bon=0, mauvais=0, note=""):
+        details.extend(f"[{titre}] {t}" for t in trouves[:tete])
+        if len(trouves) > tete:
+            details.append(f"[{titre}] … et {len(trouves) - tete} de plus")
+        return mesure("docs / " + titre, len(trouves), "", bon, mauvais, note)
+
+    m = [mesure("docs / pages", len(textes), note=f"{sum(len(t.encode()) for t in textes.values()) // 1024} Ko de markdown suivi")]
+    claude = next((p for p in (racine / "CLAUDE.md", racine / ".claude" / "CLAUDE.md") if p.is_file()), None)
+    if claude is None:
+        m.append(mesure("docs / lignes de CLAUDE.md", None, "", LIGNES_CLAUDE, 2 * LIGNES_CLAUDE, "absent : aucun agent n'est guidé"))
+    else:
+        office = charge_d_office(claude.resolve())
+        m += [mesure("docs / lignes de CLAUDE.md", len(textes.get(claude.resolve(), office[claude.resolve()]).splitlines()), "",
+                     LIGNES_CLAUDE, 2 * LIGNES_CLAUDE),
+              mesure("docs / chargé à chaque session", round(sum(len(t.encode()) for t in office.values()) / 1024, 1), "Ko",
+                     note=f"{len(office)} fichier(s), imports compris ; sans les descriptions des skills")]
+
+    vers, morts = {}, []
+    for page, texte in textes.items():
+        cibles = list(liens(page, texte, racine))
+        vers[page] = {c / "README.md" if c.is_dir() else c for _, c in cibles}
+        # Un modèle se recopie ailleurs : c'est là-bas que ses liens mènent quelque part.
+        relatif = page.relative_to(racine)
+        if not {"modeles", "templates", "template"} & set(relatif.parts) and not any(relatif.match(a) for a in ailleurs):
+            morts += [f"{nom(page)} -> {brut}" for brut, c in cibles if not c.exists()]
+    m.append(compte("liens morts", sorted(set(morts)), note=f"sans {', '.join(ailleurs)}, publié ailleurs" if ailleurs else ""))
+
+    # Atteignable depuis ce qu'un agent ouvre en premier. Un dossier cité sans son index ne mène à aucune de ses pages.
+    atteintes, attente = set(), [p for p in (claude and claude.resolve(), racine / "README.md", racine / "docs/KB/README.md") if p]
+    while attente:
+        page = attente.pop()
+        if page not in atteintes and page in textes:
+            atteintes.add(page)
+            attente.extend(vers[page])
+    kb = [p for p in textes if p.is_relative_to(racine / "docs" / "KB")]
+    if kb:
+        m.append(compte("pages de KB hors d'atteinte depuis CLAUDE.md ou un README", [nom(p) for p in kb if p not in atteintes]))
+        longues = [(len(textes[p].splitlines()), len(textes[p].encode()), p) for p in kb if p.name != "HISTORY.md"]
+        m.append(compte("pages de KB trop longues", [f"{nom(p)} : {n} lignes, {o // 1024} Ko" for n, o, p in sorted(longues, reverse=True)
+                                                     if n > LIGNES_PAGE or o > OCTETS_PAGE], 0, 3))
+        m.append(compte("trous de KB à compléter", [f"{nom(p)} : {n}" for p in kb if (n := len(re.findall("À COMPLÉTER", textes[p])))], 0, 5))
+        m.append(compte("dates d'index qui contredisent la page", dates_d_index(kb, textes, racine, nom), 0, 5))
+        histoire = racine / "docs" / "KB" / "HISTORY.md"
+        commits = jours(git(racine, "log", "--format=%cs") or "")
+        trou = plus_long_trou(jours(textes.get(histoire, "")), commits)
+        m.append(mesure("docs / plus long trou de HISTORY.md", trou and trou[0], "jours", 7, 30,
+                        f"du {trou[1]} au {trou[2]}, alors que git a des commits" if trou and trou[0] else "" if trou else "absent, sans date, ou sans commit"))
+        if histoire in textes:
+            m.append(mesure("docs / poids de HISTORY.md", len(textes[histoire].encode()) // 1024, "Ko"))
+    else:
+        m.append(mesure("docs / pages de KB", None, "", note="pas de docs/KB : la mémoire du projet est à poser"))
+
+    # Notes de version, récits et modèles se répètent à dessein : seules les pages qu'on tient à jour divergent.
+    tenues = {p for p in textes if p in kb or p.parent in (racine, racine / "docs")}
+    ou = collections.defaultdict(dict)
+    for page, texte in textes.items():
+        for bloc in re.split(r"\n\s*\n", CLOTURE.sub("", texte)):
+            serre = re.sub(r"[\W_]+", " ", bloc).strip().lower()
+            if len(serre) >= PARAGRAPHE:
+                ou[serre].setdefault(page, None)
+    repetes = [(serre, [p for p in pages if p in tenues], pages) for serre, pages in ou.items() if len(pages) > 1]
+    m.append(compte("paragraphes recopiés entre pages tenues", [f"{', '.join(map(nom, t))} : « {serre[:70]}… »" for serre, t, _ in repetes if len(t) > 1],
+                    0, 5, "mot pour mot seulement : une redite reformulée se cherche à la lecture"))
+    m.append(mesure("docs / paragraphes répétés ailleurs", sum(len(t) < 2 for _, t, _ in repetes), note="souvent voulus : récits, modèles, notes de version"))
+    m.append(compte("pages avec un caractère de contrôle", [nom(p) for p, t in textes.items() if CONTROLE.search(t)]))
+
+    lisezmoi = textes.get(racine / "README.md")
+    if lisezmoi:
+        m.append(mesure("docs / poids du README", len(lisezmoi.encode()) // 1024, "Ko"))
+    m.append(mesure("docs / README absent", 0 if lisezmoi and lisezmoi.strip() else 1, "", 0, 0))
+    return m, details
+
+
 # --- comparer -------------------------------------------------------------------------------------------------------
 
 def se_recouvrent(x, y):
@@ -256,6 +429,11 @@ def main(argv=None):
     j.add_argument("fichier")
     j.add_argument("--tete", type=int, default=15)
     j.add_argument("--vers")
+    d = sous.add_parser("docs")
+    d.add_argument("dossier", nargs="?", default=".")
+    d.add_argument("--tete", type=int, default=15)
+    d.add_argument("--ailleurs", action="append", default=[], metavar="MOTIF", help="une page publiée dans un autre dépôt : ses liens mènent là-bas")
+    d.add_argument("--vers")
     c = sous.add_parser("comparer")
     c.add_argument("avant")
     c.add_argument("apres")
@@ -277,6 +455,11 @@ def main(argv=None):
         ecrire(mesures, a.vers)
         for signature, compte in signatures:
             print(f"{compte:>7} × {signature}")
+    elif a.geste == "docs":
+        mesures, details = docs(a.dossier, a.tete, a.ailleurs)
+        ecrire(mesures, a.vers)
+        for ligne in details:
+            print("  " + ligne)
     else:
         with open(a.avant, encoding="utf-8") as f, open(a.apres, encoding="utf-8") as g:
             print(comparer(json.load(f), json.load(g)))

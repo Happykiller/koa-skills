@@ -1,6 +1,6 @@
 ---
 name: revue
-description: "Quand : « fais une review », « audite ce projet », améliorer un service (sécurité, perf, ergonomie, pannes). Mesure, juge, trie. Par /koa:revue. Pas pour : relire un diff."
+description: "Quand : « fais une review », « audite ce projet », améliorer un service (sécurité, perf, ergonomie, pannes), sa doc ou son ghost. Mesure, juge, trie. Par /koa:revue. Pas pour : relire un diff."
 ---
 
 # Passer un service en revue
@@ -14,12 +14,14 @@ Trois règles la tiennent :
   dans le code ne sont pas des constats.
 - **Trois états, jamais deux** : mesuré bon, mesuré mauvais, **pas mesuré**. Ce qu'on n'a pas pu voir s'écrit ; il ne se
   tait pas et ne compte pas comme bon.
-- **Elle ne corrige rien.** Elle lit, mesure, rejoue, et propose. L'utilisateur choisit ce qui part en correction.
+- **Elle ne corrige rien.** Elle lit, mesure, rejoue, et propose. L'utilisateur choisit ce qui part en correction. Une exception, et après son accord : la
+  remise en ordre de la documentation ([remise-en-ordre.md](remise-en-ordre.md)).
 
 | Variante | Action |
 |---|---|
 | `/koa:revue` | les questions, puis la revue |
 | `/koa:revue <axes>` | ces axes seulement : `/koa:revue securite performance` ; les autres questions restent |
+| `/koa:revue documentation` | le ghost, la mémoire, les README et les dossiers : constats, plan, puis remise en ordre après un seul accord |
 | `/koa:revue axe <nom>` | un seul axe, **sans question** : c'est la forme d'une mission reçue d'un orchestrateur, ou d'un sous-agent |
 | `/koa:revue suite` | remesurer ce que la dernière revue a mesuré, et dire ce qui a progressé, reculé, ou n'est pas comparable |
 
@@ -34,6 +36,7 @@ Trois règles la tiennent :
 | `fiabilite` | [grilles/fiabilite.md](grilles/fiabilite.md) | DevOps | Qu'est-ce qui le fait tomber, et comment se relève-t-il ? |
 | `exploitation` | [grilles/exploitation.md](grilles/exploitation.md) | DevOps, ou Support | Que disent ses journaux et ses métriques de la vraie vie ? |
 | `code` | [grilles/code.md](grilles/code.md) | Tech | Peut-on le faire évoluer sans le casser ? |
+| `documentation` | [grilles/documentation.md](grilles/documentation.md) | Tech ; au QG, l'orchestrateur | Un agent y trouve-t-il juste et vite, et un humain comprend-il le projet ? |
 
 Une grille ne se lit que si son axe est retenu, et par qui le mène.
 
@@ -45,7 +48,7 @@ Une grille ne se lit que si son axe est retenu, et par qui le mène.
 Puis pose **en un seul appel `AskUserQuestion`** ce qui manque, ta recommandation en tête, avec ce que tu as trouvé :
 
 1. **Orientation** : tout (recommandé à la première revue) · côté utilisateur (ergonomie, accessibilité, performance) ·
-   sécurité · solidité (fiabilité, exploitation, code).
+   sécurité ou solidité (fiabilité, exploitation, code) · documentation (ghost, mémoire, README, dossiers, recettes).
 2. **Attentes** : ce qui l'agace ou l'inquiète aujourd'hui. Propose deux ou trois pistes tirées du dépôt ; la réponse libre
    est la plus utile. Ce qu'il nomme ici est vérifié en premier, et a sa réponse en tête du compte rendu.
 3. **Ce qui se mesure, et où** : environnement local, recette, production ; et si la production se lit, par quel accès.
@@ -75,6 +78,7 @@ R="${CLAUDE_SKILL_DIR}/../../scripts"
 python3 "$R/mesures.py" http <url> --nom accueil --vers mesures.json          # latence, poids, compression, en-têtes
 python3 "$R/mesures.py" journaux app.log --vers mesures.json                  # erreurs regroupées, expurgées
 node "$R/page.mjs" <url> --nom accueil --vers mesures.json --captures <dir>   # LCP, CLS, blocage, débordement, cibles
+python3 "$R/mesures.py" docs <dépôt> --vers mesures.json                      # ce qu'un agent charge, liens morts, index, doublons
 python3 "$R/mesures.py" comparer <avant.json> <mesures.json>                  # l'écart avec la revue précédente
 ```
 
@@ -86,7 +90,7 @@ dépendances — se mesure avec les outils du projet, et chaque grille dit lesqu
 
 **Seul** : des sous-agents neufs — quand le code est le tien, ton regard n'est pas neuf —, quatre à la fois au plus. Sur un
 petit projet, regroupe les axes voisins : `ergonomie` et `accessibilite`, `performance` et `exploitation`, `fiabilite` et
-`code` ; `securite` reste seule. Chacun travaille dans **sa copie** du dépôt : casser une règle pour voir un test tomber ne touche personne.
+`code` ; `securite` et `documentation` restent seules. Chacun travaille dans **sa copie** du dépôt : casser une règle pour voir un test tomber ne touche personne.
 **En équipe** : l'orchestrateur confie chaque axe à son rôle (tableau ci-dessus), en missions de lecture parallèles ; sans
 ce rôle à la table, l'axe se mène comme seul, et le compte rendu le dit. Leur réponse est un `RÉSULTAT`, jamais un message titré
 `REVUE` : ce mot est réservé au verdict sur une tête.

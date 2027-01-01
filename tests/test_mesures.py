@@ -1,5 +1,6 @@
 """Les mesures d'une revue de service : ce qui n'a pas été mesuré ne passe jamais pour bon, et rien de secret ne sort."""
 import contextlib
+import datetime
 import io
 import json
 import os
@@ -78,6 +79,84 @@ class Http(unittest.TestCase):
     def test_un_entete_dont_la_variable_est_vide_arrete_au_lieu_de_mesurer_un_refus(self):
         with self.assertRaises(SystemExit):
             mesures.main(["http", self.adresse, "--nom", "x", "--entete-env", "Authorization=VARIABLE_ABSENTE"])
+
+
+class Docs(unittest.TestCase):
+    def depot(self, pages):
+        d = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        subprocess.run(["git", "init", "-q", str(d)], check=True)
+        for nom, texte in pages.items():
+            (d / nom).parent.mkdir(parents=True, exist_ok=True)
+            (d / nom).write_text(texte, encoding="utf-8")
+        return d
+
+    def test_une_page_sans_index_un_lien_mort_et_une_recopie_se_voient(self):
+        redite = "Une règle assez longue pour que deux pages ne la portent pas par hasard, " * 3
+        d = self.depot({
+            "CLAUDE.md": "Voir la [KB](docs/KB/README.md).",
+            "README.md": "# P\n[perdu](absent.md)\n`[exemple](rien.md)`\n```\n[code](rien.md)\n```\n[site](https://exemple.org/x.md)",
+            "docs/KB/README.md": "[a](a.md)",
+            "docs/KB/a.md": redite,
+            "docs/KB/b.md": "# B\n\n" + redite + "\n\nÀ COMPLÉTER",
+        })
+        liste, details = mesures.docs(d)
+        m = par_nom(liste)
+        self.assertEqual(1, m["liens morts"]["valeur"], details)
+        self.assertIn("[liens morts] README.md -> absent.md", details)
+        self.assertEqual(1, m["pages de KB hors d'atteinte depuis CLAUDE.md ou un README"]["valeur"])
+        self.assertIn("[pages de KB hors d'atteinte depuis CLAUDE.md ou un README] docs/KB/b.md", details)
+        self.assertEqual(1, m["paragraphes recopiés entre pages tenues"]["valeur"])
+        self.assertEqual(1, m["trous de KB à compléter"]["valeur"])
+        self.assertEqual("pas mesuré", m["plus long trou de HISTORY.md"]["etat"])
+
+    def test_ce_qui_se_charge_d_office_compte_les_imports_meme_en_rond(self):
+        d = self.depot({"CLAUDE.md": "@regles.md\n`@exemple.md`", "regles.md": "@CLAUDE.md " + "a" * 2048, "exemple.md": "b" * 9000})
+        charge = par_nom(mesures.docs(d)[0])["chargé à chaque session"]
+        self.assertIn("2 fichier(s)", charge["note"])
+        self.assertLess(charge["valeur"], 3)
+
+    def test_ce_qui_manque_n_est_pas_bon(self):
+        m = par_nom(mesures.docs(self.depot({"autre.md": "# P"}))[0])
+        self.assertEqual("pas mesuré", m["lignes de CLAUDE.md"]["etat"])
+        self.assertEqual("pas mesuré", m["pages de KB"]["etat"])
+        self.assertEqual("mauvais", m["README absent"]["etat"])
+
+    def test_hors_de_git_rien_n_est_mesure(self):
+        ancien, mesures.git = mesures.git, lambda *_: None
+        self.addCleanup(setattr, mesures, "git", ancien)
+        self.assertEqual(["pas mesuré"], [x["etat"] for x in mesures.docs(".")[0]])
+
+    def test_les_liens_d_un_modele_ne_sont_pas_morts(self):
+        m = par_nom(mesures.docs(self.depot({"modeles/page.md": "[kb](docs/KB/README.md)"}))[0])
+        self.assertEqual(0, m["liens morts"]["valeur"])
+
+    def test_une_page_publiee_ailleurs_se_declare(self):
+        d = self.depot({"vitrine/LISEZMOI.md": "[x](assets/x.png)"})
+        self.assertEqual(1, par_nom(mesures.docs(d)[0])["liens morts"]["valeur"])
+        self.assertEqual(0, par_nom(mesures.docs(d, ailleurs=["vitrine/*.md"])[0])["liens morts"]["valeur"])
+
+    def test_une_ligne_recente_ne_cache_pas_un_trou_d_historique(self):
+        j = lambda *n: [datetime.date(2026, 12, x) for x in n]  # noqa: E731
+        self.assertEqual((9, *j(17, 26)), mesures.plus_long_trou(j(1, 17, 26, 27), j(20, 27)))
+        self.assertEqual(0, mesures.plus_long_trou(j(1, 27), j(27))[0], "sans commit entre les deux, rien ne manquait")
+        self.assertEqual((10, *j(10, 20)), mesures.plus_long_trou(j(10), j(15, 20)), "la fin compte aussi")
+        self.assertIsNone(mesures.plus_long_trou([], j(1)))
+
+    def test_un_index_qui_date_mal_sa_page_et_un_caractere_avale_se_voient(self):
+        d = self.depot({"docs/KB/README.md": "| [a](a.md) | quoi | 2026-10-15 |\n| [b](b.md) | quoi | 2026-10-16 |",
+                        "docs/KB/a.md": "---\nmaj: 2026-12-27\n---\nC:" + chr(7) + "gent", "docs/KB/b.md": "---\nmaj: 2026-10-16\n---"})
+        m = par_nom(mesures.docs(d)[0])
+        self.assertEqual(1, m["dates d'index qui contredisent la page"]["valeur"])
+        self.assertEqual(1, m["pages avec un caractère de contrôle"]["valeur"])
+
+    def test_un_recit_qui_se_repete_ne_compte_pas_contre_les_pages_tenues(self):
+        m = par_nom(mesures.docs(self.depot({"notes/1.md": "mot " * 60, "notes/2.md": "mot " * 60}))[0])
+        self.assertEqual(0, m["paragraphes recopiés entre pages tenues"]["valeur"])
+        self.assertEqual(1, m["paragraphes répétés ailleurs"]["valeur"])
+
+    def test_une_fin_de_mois_est_une_date_et_une_coquille_non(self):
+        self.assertEqual(["2026-12-31"], [str(j) for j in mesures.jours("2026-12-31, 2026-02-31")])
 
 
 class Journaux(unittest.TestCase):

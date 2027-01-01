@@ -26,7 +26,7 @@ Un fichier laid que personne ne touche est `INFO`.
 - **Complexité ajoutée sans besoin** : abstraction à un seul usage, réglage que personne ne change.
 - **Versions** : ce qui n'est plus maintenu — langage, cadre, base —, et la date de fin de support.
 - **Données** : migrations rejouables, contraintes tenues par la base et pas seulement par le code.
-- ◆ **Documentation** : ce qu'elle affirme est-il encore vrai ? Vérifier trois affirmations au hasard. Un README faux est pire qu'absent.
+- ◆ **Documentation** : ce qu'elle affirme est-il encore vrai ? Vérifier trois affirmations au hasard. Un README faux est pire qu'absent. Si l'axe `documentation` est mené, le lui laisser.
 - **Tenir à une seule personne** : ce qu'elle est seule à savoir faire, et qui n'est écrit nulle part.
 
 ## Rendre
